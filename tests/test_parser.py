@@ -473,6 +473,78 @@ def test_get_last_address_from_header(page):
     assert parser.get_last_address() == "Тестоград, улица Примерная, 1"
 
 
+def test_fill_address_details_checks_private_house_when_empty(page, monkeypatch):
+    page.set_content(
+        """
+        <html><body>
+          <div class="VV_TogglerItem">
+            <label class="VV_TogglerItem__Label">
+              <div class="VV_TogglerItem__Title">Частный дом</div>
+              <div class="VV_Toggler">
+                <input class="VV_Toggler__Input" type="checkbox">
+              </div>
+            </label>
+          </div>
+          <div class="VV_RWayAdressesAddModal__Col">
+            <label>Кв/Офис</label><input type="text">
+          </div>
+        </body></html>
+        """
+    )
+    monkeypatch.setattr(config, "ADDRESS_FLAT", "")
+    monkeypatch.setattr(config, "ADDRESS_ENTRANCE", "")
+    monkeypatch.setattr(config, "ADDRESS_FLOOR", "")
+    monkeypatch.setattr(config, "ADDRESS_INTERCOM", "")
+
+    parser._fill_address_details(page)
+
+    assert page.locator("input[type='checkbox']").is_checked() is True
+
+
+def test_fill_address_details_fills_flat_fields_when_set(page, monkeypatch):
+    page.set_content(
+        """
+        <html><body>
+          <div class="VV_TogglerItem">
+            <label class="VV_TogglerItem__Label">
+              <div class="VV_TogglerItem__Title">Частный дом</div>
+              <div class="VV_Toggler">
+                <input class="VV_Toggler__Input" type="checkbox">
+              </div>
+            </label>
+          </div>
+          <div class="VV_RWayAdressesAddModal__Col">
+            <label>Кв/Офис</label><input type="text">
+          </div>
+          <div class="VV_RWayAdressesAddModal__Col">
+            <label>Подъезд</label><input type="text">
+          </div>
+          <div class="VV_RWayAdressesAddModal__Col">
+            <label>Этаж</label><input type="text">
+          </div>
+          <div class="VV_RWayAdressesAddModal__Col">
+            <label>Домофон</label><input type="text">
+          </div>
+        </body></html>
+        """
+    )
+    monkeypatch.setattr(config, "ADDRESS_FLAT", "12")
+    monkeypatch.setattr(config, "ADDRESS_ENTRANCE", "3")
+    monkeypatch.setattr(config, "ADDRESS_FLOOR", "5")
+    monkeypatch.setattr(config, "ADDRESS_INTERCOM", "777")
+
+    parser._fill_address_details(page)
+
+    assert page.locator("input[type='checkbox']").is_checked() is False
+    inputs = page.locator(".VV_RWayAdressesAddModal__Col input")
+    assert [inputs.nth(i).input_value() for i in range(inputs.count())] == [
+        "12",
+        "3",
+        "5",
+        "777",
+    ]
+
+
 def test_open_green_modal_checks_title_and_clicks_show_all(page, monkeypatch):
     page.set_content(
         """

@@ -96,6 +96,7 @@ POPUP_SELECTORS = (
 ADDRESS_BUTTON = "button.HeaderATDToggler__Link"
 ADDRESS_INPUT = "#js-my-addresses-address"
 ADDRESS_SUGGEST = "li.js-suggest"
+PRIVATE_HOUSE_TEXT = "Частный дом"
 
 _last_address: str = ""
 
@@ -326,17 +327,78 @@ def _fill_address_and_pick_first_suggest(page: Page, address: str) -> None:
         ) from exc
 
 
-def _click_choose_address_button(page: Page) -> None:
-    buttons = page.locator("#js-my-addresses button:visible")
-    for index in range(buttons.count()):
-        button = buttons.nth(index)
-        try:
-            if button.inner_text().strip() == "Выбрать":
+def _click_save_address_button(page: Page) -> None:
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_MS / 1000
+    while time.monotonic() < deadline:
+        buttons = page.locator("#js-my-addresses button:visible")
+        for index in range(buttons.count()):
+            button = buttons.nth(index)
+            try:
+                text = button.inner_text().strip()
+            except PlaywrightTimeoutError:
+                continue
+            if text in ("Сохранить", "Выбрать"):
                 button.click()
                 return
-        except PlaywrightTimeoutError:
-            continue
-    raise AddressNotSelectedError("Не найдена кнопка «Выбрать» в окне адреса")
+        page.wait_for_timeout(500)
+    raise AddressNotSelectedError(
+        "Не найдена кнопка «Сохранить»/«Выбрать» в окне адреса"
+    )
+
+
+def _fill_flat_field(page: Page, label_text: str, value: str) -> None:
+    if not value:
+        return
+    col = page.locator(".VV_RWayAdressesAddModal__Col").filter(
+        has_text=label_text
+    ).first
+    if col.count() == 0:
+        return
+    field = col.locator("input").first
+    if field.count() > 0 and field.is_visible():
+        field.fill(value)
+
+
+def _check_private_house(page: Page) -> None:
+    toggler = page.locator(".VV_TogglerItem").filter(
+        has_text=PRIVATE_HOUSE_TEXT
+    ).first
+    if toggler.count() == 0:
+        return
+    checkbox = toggler.locator("input[type='checkbox']")
+    if checkbox.count() > 0 and checkbox.is_checked():
+        return
+    label = toggler.locator("label").first
+    if label.count() > 0:
+        label.click()
+
+
+def _fill_address_details(page: Page) -> None:
+    flat_fields = {
+        "Кв/Офис": config.ADDRESS_FLAT,
+        "Подъезд": config.ADDRESS_ENTRANCE,
+        "Этаж": config.ADDRESS_FLOOR,
+        "Домофон": config.ADDRESS_INTERCOM,
+    }
+    has_flat = any(bool(value) for value in flat_fields.values())
+
+    toggler = page.locator(".VV_TogglerItem").filter(
+        has_text=PRIVATE_HOUSE_TEXT
+    ).first
+    try:
+        toggler.wait_for(state="visible", timeout=3000)
+    except PlaywrightTimeoutError:
+        # Дополнительные поля не запрашиваются.
+        if has_flat:
+            for label_text, value in flat_fields.items():
+                _fill_flat_field(page, label_text, value)
+        return
+
+    if has_flat:
+        for label_text, value in flat_fields.items():
+            _fill_flat_field(page, label_text, value)
+    else:
+        _check_private_house(page)
 
 
 def _choose_delivery_slot(page: Page) -> None:
@@ -359,7 +421,8 @@ def select_address(page: Page, address: str | None = None) -> None:
     logger.info("Адрес не выбран — подставляю %s", address)
     _open_address_form(page)
     _fill_address_and_pick_first_suggest(page, address)
-    _click_choose_address_button(page)
+    _fill_address_details(page)
+    _click_save_address_button(page)
     _choose_delivery_slot(page)
 
 
