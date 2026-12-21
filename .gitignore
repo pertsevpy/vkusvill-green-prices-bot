@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Секреты и runtime-состояние
+.env
+.env.*
+!.env.example
+state.json
+data/
+last_items.json
+
+# Диагностические дампы
+docs/dumps/
+
+# ОС / IDE
+.DS_Store
+.idea/
+.vscode/
+
+# Исходное ТЗ (не часть проекта)
+readme.txt
