@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
+import shutil
+import subprocess
 import time
 from contextlib import contextmanager
 from html import unescape
@@ -21,14 +23,63 @@ from playwright.sync_api import (
 
 from src import config
 
+try:
+    from playwright_stealth import Stealth
+except ImportError:  # playwright-stealth не установлен — продолжаем без него
+    Stealth = None
+
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://vkusvill.ru"
 CART_URL = f"{BASE_URL}/cart/"
-USER_AGENT = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+_CHROME_BINARIES = (
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+    "chrome",
 )
+_DEFAULT_CHROME_VERSION = "131.0.0.0"
+
+
+def _find_chrome_binary() -> str | None:
+    for name in _CHROME_BINARIES:
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+def _chrome_version(binary: str) -> str | None:
+    try:
+        output = subprocess.run(
+            [binary, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"\d+\.\d+\.\d+\.\d+", output)
+    return match.group(0) if match else None
+
+
+def _resolve_user_agent() -> str:
+    """Взять версию системного Chrome и собрать из неё User-Agent."""
+    binary = _find_chrome_binary()
+    version = _chrome_version(binary) if binary else None
+    if not version:
+        version = _DEFAULT_CHROME_VERSION
+    major = version.split(".")[0]
+    return (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        f"(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+    )
+
+
+USER_AGENT = _resolve_user_agent()
 DEFAULT_TIMEOUT_MS = 20_000
 MODAL_CONTAINER = "#js-modal-cart-prods-items"
 GREEN_TITLE = "Зелёные ценники"
@@ -96,14 +147,34 @@ def browser_context(
             # Внешний Chrome не закрываем: им может пользоваться человек.
             return
 
-        browser = playwright.chromium.launch(headless=headless)
-        try:
-            context = browser.new_context(
-                storage_state=str(storage_state) if storage_state else None,
-                locale="ru-RU",
-                user_agent=USER_AGENT,
-                viewport={"width": 1440, "height": 900},
+        launch_kwargs: dict = {"headless": headless}
+        context_kwargs: dict = {
+            "storage_state": str(storage_state) if storage_state else None,
+            "locale": "ru-RU",
+            "user_agent": USER_AGENT,
+        }
+        if config.STEALTH:
+            launch_kwargs["args"] = ["--disable-blink-features=AutomationControlled"]
+            context_kwargs.update(
+                timezone_id="Europe/Moscow",
+                viewport={"width": 1920, "height": 1080},
+                extra_http_headers={
+                    "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
+                    "Referer": "https://vkusvill.ru/",
+                },
             )
+        else:
+            context_kwargs["viewport"] = {"width": 1440, "height": 900}
+
+        browser = playwright.chromium.launch(**launch_kwargs)
+        try:
+            context = browser.new_context(**context_kwargs)
+            if config.STEALTH and Stealth is not None:
+                Stealth(
+                    navigator_languages_override=("ru-RU", "ru", "en-US", "en"),
+                    navigator_platform_override="Linux x86_64",
+                    navigator_user_agent_override=USER_AGENT,
+                ).apply_stealth_sync(context)
             page = context.new_page()
             page.set_default_timeout(DEFAULT_TIMEOUT_MS)
             yield context, page

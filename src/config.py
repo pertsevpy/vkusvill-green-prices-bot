@@ -62,6 +62,7 @@ TG_TOKEN = _env_str("TG_TOKEN")
 TG_CHAT_ID = _env_str("TG_CHAT_ID")
 CDP_URL = _env_str("CDP_URL")
 DRY_RUN = _env_bool("DRY_RUN", False)
+STEALTH = _env_bool("STEALTH", False)
 
 INTERVAL_SEC = _env_int("INTERVAL_SEC", 3600)
 HEADLESS = _env_bool("HEADLESS", True)
