@@ -151,6 +151,14 @@ DRY_RUN=1
 CDP-порт должен быть доступен только с localhost: не публикуйте его
 во внешнюю сеть.
 
+### Альтернатива без CDP (опционально)
+
+Можно запустить Playwright-браузер с антидетектом: `STEALTH=1` отключает
+`AutomationControlled`, включает «человеческое» окружение (UA системного
+Chrome, `1920×1080`, `timezone=Europe/Moscow`, `Accept-Language`) и
+`playwright-stealth`. Это не гарантирует обход QRATOR, поэтому основной
+способ — CDP с обычным Chrome.
+
 ## Обновление селекторов
 
 1. Запустить `python scripts/dump_modal.py --headless 0`.

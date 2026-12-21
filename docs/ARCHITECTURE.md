@@ -57,6 +57,9 @@ main()
 - `browser_context(...)` — контекстный менеджер для скриптов и `fetch_*`;
   поддерживает запуск своего Chromium и `chromium.connect_over_cdp()`.
   В CDP-режиме закрывается только созданная вкладка, внешний Chrome остаётся.
+  При `STEALTH=1` запуск Playwright включает антидетект
+  (`--disable-blink-features=AutomationControlled`, «человеческое» окружение
+  и playwright-stealth); без CDP — обычный запуск.
 - `AddressNotSelectedError` — сигнал о протухшей сессии.
 
 ### `src/state.py`
@@ -83,7 +86,7 @@ main()
 ### `src/config.py`
 
 Чтение окружения и `.env`: `TG_TOKEN`, `TG_CHAT_ID`, `INTERVAL_SEC`,
-`HEADLESS`, `MIN_ITEMS`, `MIN_DROP_PCT`, `DRY_RUN`, `CDP_URL`.
+`HEADLESS`, `MIN_ITEMS`, `MIN_DROP_PCT`, `DRY_RUN`, `CDP_URL`, `STEALTH`.
 Пути: `STATE_FILE`, `ITEMS_FILE`. Невалидные числа/булевы значения
 приводят к понятной ошибке при старте.
 
