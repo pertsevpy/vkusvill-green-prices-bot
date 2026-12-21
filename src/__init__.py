@@ -1,0 +1,1 @@
+"""VkusVill Green Prices Bot."""
