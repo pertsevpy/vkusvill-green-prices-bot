@@ -348,6 +348,29 @@ def test_parse_unescapes_entities_in_name(page):
     assert items[0]["name"] == "Лаваш тандырный, 150 г"
 
 
+def test_close_popups_closes_coupon_and_onboarding(page):
+    page.set_content(
+        """
+        <html><body>
+          <div class="VV25_OnboardingModal__Fader js-vv25-onboarding-closer"
+               style="width: 100px; height: 100px; background: black"
+               onclick="this.style.display='none'"></div>
+          <div id="js-cart-yellow-promocode">
+            <button class="VV_ModalCloser" type="button"
+                    onclick="document.getElementById('js-cart-yellow-promocode').style.display='none'">
+              Close
+            </button>
+          </div>
+        </body></html>
+        """
+    )
+
+    parser.close_popups(page)
+
+    assert not page.locator(".VV25_OnboardingModal__Fader").is_visible()
+    assert not page.locator("#js-cart-yellow-promocode").is_visible()
+
+
 def test_open_green_modal_checks_title_and_clicks_show_all(page, monkeypatch):
     page.set_content(
         """

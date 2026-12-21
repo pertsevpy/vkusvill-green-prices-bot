@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from contextlib import contextmanager
 from html import unescape
 from pathlib import Path
@@ -35,7 +36,9 @@ GREEN_SHOW_ALL = "#js-Delivery__Order-green-show-all"
 
 POPUP_SELECTORS = (
     ".js-cookie-warning-close",
+    ".VV25_OnboardingModal__Fader",
     "button.js-vv25-onboarding-closer",
+    "#js-cart-yellow-promocode .VV_ModalCloser",
 )
 
 
@@ -141,9 +144,30 @@ def _click_first_visible(page: Page, selector: str) -> None:
 
 
 def close_popups(page: Page) -> None:
-    """Закрыть cookie-баннер и онбординг, если они видны."""
+    """Закрыть cookie-баннер, онбординг и купон корзины, если они видны."""
     for selector in POPUP_SELECTORS:
         _click_first_visible(page, selector)
+
+
+def _wait_for_green_show_all(page: Page) -> Locator:
+    """Дождаться активной кнопки «Показать все», закрывая всплывающие окна."""
+    show_all = page.locator(GREEN_SHOW_ALL)
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_MS / 1000
+    while time.monotonic() < deadline:
+        # Купон или онбординг могут появиться не сразу и перехватить прокрутку.
+        close_popups(page)
+        if show_all.count() > 0:
+            classes = show_all.get_attribute("class") or ""
+            if "_hidden" not in classes and show_all.is_visible():
+                return show_all
+        page.mouse.move(600, 400)
+        page.mouse.wheel(0, 400)
+        page.wait_for_timeout(700)
+
+    raise RuntimeError(
+        "В корзине не найдена активная кнопка «Показать все». "
+        "Проверьте, что корзина не пуста и селекторы актуальны."
+    )
 
 
 def ensure_address(page: Page) -> None:
@@ -222,20 +246,12 @@ def open_green_modal(page: Page) -> None:
 
     # Секция «Зелёные ценники» в корзине ленивая: карточки и кнопка
     # «Показать все» активируются после прокрутки (событие колеса мыши).
-    page.mouse.move(600, 400)
-    page.mouse.wheel(0, 400)
-
-    show_all = page.locator(GREEN_SHOW_ALL)
+    show_all = _wait_for_green_show_all(page)
     try:
-        show_all.wait_for(state="visible", timeout=DEFAULT_TIMEOUT_MS)
-        page.wait_for_selector(
-            f"{GREEN_SHOW_ALL}:not(._hidden)", timeout=DEFAULT_TIMEOUT_MS
-        )
         show_all.click()
     except PlaywrightTimeoutError as exc:
         raise RuntimeError(
-            "В корзине не найдена активная кнопка «Показать все». "
-            "Проверьте, что корзина не пуста и селекторы актуальны."
+            "Не удалось нажать кнопку «Показать все» — возможно, её перекрывает попап."
         ) from exc
 
     try:
