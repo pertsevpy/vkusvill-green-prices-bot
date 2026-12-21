@@ -74,9 +74,14 @@ STATE_FILE = _env_path("STATE_FILE", BASE_DIR / "state.json")
 ITEMS_FILE = _env_path("ITEMS_FILE", BASE_DIR / "data" / "last_items.json")
 
 
+def tg_chat_ids() -> list[str]:
+    """Список chat_id (через запятую) для рассылки."""
+    return [cid.strip() for cid in TG_CHAT_ID.split(",") if cid.strip()]
+
+
 def telegram_configured() -> bool:
-    """True, если заданы и TG_TOKEN, и TG_CHAT_ID."""
-    return bool(TG_TOKEN and TG_CHAT_ID)
+    """True, если заданы TG_TOKEN и хотя бы один TG_CHAT_ID."""
+    return bool(TG_TOKEN and tg_chat_ids())
 
 
 def debug_mode() -> bool:

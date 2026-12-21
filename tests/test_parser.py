@@ -244,6 +244,36 @@ def test_send_telegram_payload(monkeypatch):
     assert calls["json"]["disable_web_page_preview"] is True
 
 
+def test_send_telegram_multiple_chat_ids(monkeypatch):
+    class DummyResponse:
+        ok = True
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"ok": True}
+
+    calls = []
+
+    def fake_post(url, json, timeout):
+        calls.append((json["chat_id"], json["parse_mode"]))
+        return DummyResponse()
+
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42, 43")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    monkeypatch.setattr(telegram.requests, "post", fake_post)
+
+    assert telegram.send_telegram("<b>hi</b>") is True
+    assert [chat_id for chat_id, _ in calls] == ["42", "43"]
+    assert all(parse_mode == "HTML" for _, parse_mode in calls)
+
+
+def test_tg_chat_ids_parses_comma_separated(monkeypatch):
+    monkeypatch.setattr(config, "TG_CHAT_ID", " 42 , 43 ,, ")
+    assert config.tg_chat_ids() == ["42", "43"]
+
+
 def test_send_telegram_without_credentials_does_not_call_api(monkeypatch, caplog):
     def fail_post(*args, **kwargs):
         raise AssertionError("requests.post не должен вызываться без credentials")

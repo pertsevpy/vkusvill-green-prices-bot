@@ -110,36 +110,45 @@ def send_telegram(text: str) -> bool:
         return True
 
     token = config.TG_TOKEN
-    chat_id = config.TG_CHAT_ID
-    if not token or not chat_id:
+    chat_ids = config.tg_chat_ids()
+    if not token or not chat_ids:
         logger.warning(
             "TG_TOKEN и TG_CHAT_ID не заданы — сообщение не отправлено."
         )
         return False
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = {
-        "chat_id": chat_id,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
-    try:
-        response = requests.post(url, json=payload, timeout=30)
-    except requests.RequestException:
-        logger.exception("Ошибка сети при отправке в Telegram")
-        return False
-
-    if not response.ok:
-        description = ""
+    results: list[bool] = []
+    for chat_id in chat_ids:
+        payload = {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
         try:
-            description = response.json().get("description", "")
-        except ValueError:
-            description = response.text[:200]
-        logger.error(
-            "Telegram вернул HTTP %s: %s", response.status_code, description
-        )
-        return False
+            response = requests.post(url, json=payload, timeout=30)
+        except requests.RequestException:
+            logger.exception("Ошибка сети при отправке в Telegram (chat_id=%s)", chat_id)
+            results.append(False)
+            continue
 
-    logger.info("Сообщение отправлено в Telegram (chat_id=%s)", chat_id)
-    return True
+        if not response.ok:
+            description = ""
+            try:
+                description = response.json().get("description", "")
+            except ValueError:
+                description = response.text[:200]
+            logger.error(
+                "Telegram вернул HTTP %s: %s (chat_id=%s)",
+                response.status_code,
+                description,
+                chat_id,
+            )
+            results.append(False)
+            continue
+
+        logger.info("Сообщение отправлено в Telegram (chat_id=%s)", chat_id)
+        results.append(True)
+
+    return all(results)
