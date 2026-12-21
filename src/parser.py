@@ -1,0 +1,331 @@
+"""Парсер модального окна «Зелёные ценники» на vkusvill.ru."""
+
+from __future__ import annotations
+
+import logging
+import re
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+from urllib.parse import urljoin
+
+from playwright.sync_api import (
+    BrowserContext,
+    Locator,
+    Page,
+    TimeoutError as PlaywrightTimeoutError,
+    sync_playwright,
+)
+
+from src import config
+
+logger = logging.getLogger(__name__)
+
+BASE_URL = "https://vkusvill.ru"
+CART_URL = f"{BASE_URL}/cart/"
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+DEFAULT_TIMEOUT_MS = 20_000
+MODAL_CONTAINER = "#js-modal-cart-prods-items"
+GREEN_TITLE = "Зелёные ценники"
+
+POPUP_SELECTORS = (
+    ".js-cookie-warning-close",
+    "button.js-vv25-onboarding-closer",
+)
+
+
+class AddressNotSelectedError(RuntimeError):
+    """Адрес доставки не выбран или сохранённая сессия устарела."""
+
+
+def parse_price(value: object) -> float:
+    """Преобразовать цену из строки/числа в float; нечисловое значение → 0.0."""
+    if value is None:
+        return 0.0
+
+    text = re.sub(r"\s+", "", str(value)).replace(",", ".")
+    match = re.search(r"\d+(?:\.\d+)?", text)
+    return float(match.group()) if match else 0.0
+
+
+def _normalize_price_text(raw: str) -> str:
+    """Оставить от текста ценника число без пробелов: «1 131» → «1131»."""
+    cleaned = re.sub(r"\s+", "", raw or "")
+    match = re.search(r"\d+(?:[.,]\d+)?", cleaned)
+    return match.group(0) if match else ""
+
+
+@contextmanager
+def browser_context(
+    *,
+    headless: bool | None = None,
+    storage_state: Path | str | None = None,
+) -> Iterator[tuple[BrowserContext, Page]]:
+    """Открыть Chromium и вернуть (context, page), гарантированно закрыв браузер."""
+    if headless is None:
+        headless = config.HEADLESS
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=headless)
+        try:
+            context = browser.new_context(
+                storage_state=str(storage_state) if storage_state else None,
+                locale="ru-RU",
+                user_agent=USER_AGENT,
+                viewport={"width": 1440, "height": 900},
+            )
+            page = context.new_page()
+            page.set_default_timeout(DEFAULT_TIMEOUT_MS)
+            yield context, page
+        finally:
+            browser.close()
+
+
+def _goto(page: Page, url: str) -> None:
+    try:
+        page.goto(url, wait_until="networkidle", timeout=DEFAULT_TIMEOUT_MS)
+    except PlaywrightTimeoutError:
+        # Долгие фоновые запросы сайта не должны ронять проверку:
+        # нужные элементы дальше ожидаются явно.
+        logger.warning("Страница %s долго не достигает networkidle, продолжаем", url)
+
+
+def _text_content(locator: Locator) -> str:
+    if locator.count() == 0:
+        return ""
+    return (locator.first.text_content() or "").strip()
+
+
+def _click_first_visible(page: Page, selector: str) -> None:
+    locator = page.locator(selector)
+    for _ in range(3):
+        if locator.count() == 0:
+            return
+        button = locator.first
+        if not button.is_visible():
+            return
+        try:
+            button.click(timeout=3000)
+        except PlaywrightTimeoutError:
+            logger.debug("Не удалось нажать на элемент %s", selector)
+            return
+        logger.debug("Закрыт попап: %s", selector)
+        page.wait_for_timeout(150)
+
+
+def close_popups(page: Page) -> None:
+    """Закрыть cookie-баннер и онбординг, если они видны."""
+    for selector in POPUP_SELECTORS:
+        _click_first_visible(page, selector)
+
+
+def ensure_address(page: Page) -> None:
+    """Проверить, что в шапке выбран адрес доставки."""
+    button = page.locator("button.js-delivery__shopselect--form-show").first
+    if button.count() == 0:
+        logger.warning("Кнопка выбора адреса не найдена — проверка адреса пропущена")
+        return
+
+    classes = button.get_attribute("class") or ""
+    if "_no_delivery" in classes or "_no_address" in classes:
+        raise AddressNotSelectedError(
+            "Адрес доставки не выбран. Пересоздайте сессию: "
+            "python scripts/init_state.py"
+        )
+
+
+def cart_is_empty(page: Page) -> bool:
+    """Пуста ли корзина (по индикатору в шапке)."""
+    empty_marker = page.locator(
+        "a.js-delivery__basketHeader.DeliveryBasket__stateEmpty"
+    )
+    return empty_marker.count() > 0
+
+
+def add_first_piece_product(page: Page) -> bool:
+    """Добавить первый штучный товар с главной, если корзина пуста.
+
+    Возвращает True, если товар был добавлен.
+    """
+    if not cart_is_empty(page):
+        return False
+
+    logger.info("Корзина пуста — добавляем первый штучный товар")
+    _goto(page, f"{BASE_URL}/")
+    close_popups(page)
+    ensure_address(page)
+
+    cards = page.locator(
+        '.ProductCard[data-id]:has(button.js-delivery__basket--add[data-step="1"])'
+    )
+    if cards.count() == 0:
+        raise RuntimeError("Не найдено ни одного штучного товара на главной")
+
+    card = cards.first
+    card.scroll_into_view_if_needed()
+    card.locator('button.js-delivery__basket--add[data-step="1"]').first.click()
+
+    try:
+        page.wait_for_selector(
+            "a.js-delivery__basketHeader:not(.DeliveryBasket__stateEmpty)",
+            timeout=10_000,
+        )
+    except PlaywrightTimeoutError:
+        logger.warning("Корзина не обновилась после добавления товара")
+    return True
+
+
+def open_green_modal(page: Page) -> None:
+    """Перейти в корзину и открыть модалку «Зелёные ценники» → «Показать все»."""
+    _goto(page, CART_URL)
+    close_popups(page)
+    ensure_address(page)
+
+    show_all = page.get_by_text("Показать все", exact=True).first
+    try:
+        show_all.wait_for(state="visible", timeout=DEFAULT_TIMEOUT_MS)
+        show_all.click()
+    except PlaywrightTimeoutError as exc:
+        raise RuntimeError(
+            "В корзине не найдена ссылка «Показать все». "
+            "Проверьте, что корзина не пуста и селекторы актуальны."
+        ) from exc
+
+    try:
+        page.wait_for_selector(
+            ".VV_StandartModal__Inner", state="visible", timeout=DEFAULT_TIMEOUT_MS
+        )
+        title = (
+            page.locator(".VV_StandartModal__Inner:visible .VV_StandartModal__Title")
+            .first.inner_text()
+            .strip()
+        )
+    except PlaywrightTimeoutError as exc:
+        raise RuntimeError("Модальное окно не открылось") from exc
+
+    if GREEN_TITLE not in title:
+        raise RuntimeError(f"Открылась не та модалка: {title!r}")
+
+    try:
+        page.wait_for_selector(
+            f"{MODAL_CONTAINER} .js-modal-cart-prods__item",
+            state="attached",
+            timeout=DEFAULT_TIMEOUT_MS,
+        )
+    except PlaywrightTimeoutError as exc:
+        raise RuntimeError("В модалке «Зелёные ценники» не появились товары") from exc
+
+    logger.info("Модалка открыта: %s", title)
+
+
+def _green_marker(card: Locator) -> Locator | None:
+    marker = card.locator('button[data-is-green="Y"]')
+    if marker.count() == 0:
+        marker = card.locator('[data-is-green="Y"]')
+    if marker.count() == 0:
+        return None
+    return marker.first
+
+
+def _extract_unit(card: Locator) -> str:
+    text = _text_content(card.locator(".Price"))
+    if not text:
+        text = card.text_content() or ""
+    compact = re.sub(r"\s+", "", text)
+    match = re.search(r"/(шт|кг)", compact)
+    return match.group(1) if match else ""
+
+
+def _parse_card(card: Locator) -> dict | None:
+    item_id = (card.get_attribute("data-id") or "").strip()
+    if not item_id:
+        return None
+
+    marker = _green_marker(card)
+    if marker is None:
+        return None
+
+    price = _normalize_price_text(
+        _text_content(card.locator(".js-datalayer-catalog-list-price"))
+    )
+    if not price:
+        price = _normalize_price_text(_text_content(card.locator(".Price")))
+    if not price:
+        logger.debug("Пропускаем карточку %s без цены", item_id)
+        return None
+
+    link = card.locator("a.ProductCard__link").first
+    name = ""
+    url = ""
+    if link.count() > 0:
+        name = (link.get_attribute("title") or "").strip()
+        href = link.get_attribute("href") or ""
+        if href:
+            url = urljoin(f"{BASE_URL}/", href)
+        if not name:
+            name = re.sub(r"\s+", " ", link.text_content() or "").strip()
+    if not name:
+        name = f"Товар {item_id}"
+
+    old_price = _normalize_price_text(
+        _text_content(card.locator(".js-datalayer-catalog-list-price-old"))
+    )
+
+    max_qty = (marker.get_attribute("data-max") or "").strip()
+    if not max_qty:
+        add_button = card.locator("button.js-delivery__basket--add[data-max]").first
+        if add_button.count() > 0:
+            max_qty = (add_button.get_attribute("data-max") or "").strip()
+
+    return {
+        "id": item_id,
+        "name": name,
+        "url": url,
+        "price": price,
+        "old_price": old_price,
+        "unit": _extract_unit(card),
+        "is_green": True,
+        "max_qty": max_qty,
+    }
+
+
+def parse_green_prices(page: Page) -> list[dict]:
+    """Распарсить карточки из контейнера модалки (или всей страницы для fixture)."""
+    container = page.locator(MODAL_CONTAINER)
+    root = container if container.count() > 0 else page
+    cards = root.locator(".ProductCard[data-id]")
+
+    items: list[dict] = []
+    seen_ids: set[str] = set()
+    for index in range(cards.count()):
+        item = _parse_card(cards.nth(index))
+        if item is None or item["id"] in seen_ids:
+            continue
+        seen_ids.add(item["id"])
+        items.append(item)
+
+    logger.info("Найдено зелёных товаров: %d", len(items))
+    return items
+
+
+def fetch_green_prices() -> list[dict]:
+    """Полный цикл: сессия → адрес → корзина → модалка → список товаров."""
+    if not config.STATE_FILE.exists():
+        raise FileNotFoundError(
+            f"Файл сессии не найден: {config.STATE_FILE}. "
+            "Запустите python scripts/init_state.py"
+        )
+
+    with browser_context(storage_state=config.STATE_FILE) as (_context, page):
+        _goto(page, f"{BASE_URL}/")
+        close_popups(page)
+        ensure_address(page)
+
+        if cart_is_empty(page):
+            add_first_piece_product(page)
+
+        open_green_modal(page)
+        return parse_green_prices(page)
