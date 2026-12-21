@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from src import bot, config, telegram
+from src import bot, config, parser, telegram
 from src.parser import parse_green_prices, parse_price
 from src.state import diff_items, load_last, save_last
 from src.telegram import format_new_items, format_updates
@@ -227,6 +228,7 @@ def test_send_telegram_payload(monkeypatch):
 
     monkeypatch.setattr(config, "TG_TOKEN", "token")
     monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    monkeypatch.setattr(config, "DRY_RUN", False)
     monkeypatch.setattr(telegram.requests, "post", fake_post)
 
     assert telegram.send_telegram("<b>hi</b>") is True
@@ -239,8 +241,24 @@ def test_send_telegram_payload(monkeypatch):
 def test_send_telegram_requires_credentials(monkeypatch):
     monkeypatch.setattr(config, "TG_TOKEN", "")
     monkeypatch.setattr(config, "TG_CHAT_ID", "")
+    monkeypatch.setattr(config, "DRY_RUN", False)
     with pytest.raises(RuntimeError):
         telegram.send_telegram("<b>hi</b>")
+
+
+def test_send_telegram_dry_run_does_not_call_api(monkeypatch, caplog):
+    def fail_post(*args, **kwargs):
+        raise AssertionError("requests.post не должен вызываться в DRY_RUN")
+
+    monkeypatch.setattr(config, "TG_TOKEN", "")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "")
+    monkeypatch.setattr(config, "DRY_RUN", True)
+    monkeypatch.setattr(telegram.requests, "post", fail_post)
+
+    with caplog.at_level("INFO"):
+        assert telegram.send_telegram("<b>demo</b>") is True
+    assert "DRY_RUN" in caplog.text
+    assert "<b>demo</b>" in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -306,6 +324,93 @@ def test_parse_modal_filters_non_green(page):
     items = parse_green_prices(page)
     assert [item["id"] for item in items] == ["1"]
     assert items[0]["url"] == "https://vkusvill.ru/goods/green-1/"
+
+
+def test_parse_unescapes_entities_in_name(page):
+    page.set_content(
+        """
+        <html><body>
+          <div id="js-modal-cart-prods-items">
+            <div class="ProductCard" data-id="1">
+              <a class="ProductCard__link" title="Лаваш &amp;nbsp; тандырный, 150&amp;nbsp;г"
+                 href="/goods/lavash-1/">Лаваш</a>
+              <span class="js-datalayer-catalog-list-price">46</span>
+              <span class="js-datalayer-catalog-list-price-old">76</span>
+              <span class="Price">46 ₽/шт</span>
+              <button class="js-delivery__basket--add"
+                      data-is-green="Y" data-max="2">В корзину</button>
+            </div>
+          </div>
+        </body></html>
+        """
+    )
+    items = parse_green_prices(page)
+    assert items[0]["name"] == "Лаваш тандырный, 150 г"
+
+
+def test_open_green_modal_checks_title_and_clicks_show_all(page, monkeypatch):
+    page.set_content(
+        """
+        <html><body>
+          <button id="js-Delivery__Order-green-show-all">Показать все</button>
+          <div class="VV_StandartModal__Inner" style="display: none">
+            <div class="VV_StandartModal__Title">Зелёные ценники (-40%)</div>
+            <div id="js-modal-cart-prods-items">
+              <div class="js-modal-cart-prods__item"></div>
+            </div>
+          </div>
+          <script>
+            document
+              .querySelector("#js-Delivery__Order-green-show-all")
+              .addEventListener("click", () => {
+                document.querySelector(".VV_StandartModal__Inner").style.display = "block";
+              });
+          </script>
+        </body></html>
+        """
+    )
+    monkeypatch.setattr(parser, "_goto", lambda target_page, url: None)
+    monkeypatch.setattr(parser, "close_popups", lambda target_page: None)
+    monkeypatch.setattr(parser, "ensure_address", lambda target_page: None)
+
+    parser.open_green_modal(page)
+
+    assert page.locator(".VV_StandartModal__Inner").is_visible()
+
+
+# ---------------------------------------------------------------------------
+# CDP-режим
+# ---------------------------------------------------------------------------
+
+
+def test_fetch_green_prices_cdp_skips_state_file(monkeypatch, tmp_path):
+    seen = {}
+
+    @contextmanager
+    def fake_browser_context(**kwargs):
+        seen["storage_state"] = kwargs.get("storage_state")
+        yield None, object()
+
+    monkeypatch.setattr(config, "CDP_URL", "http://127.0.0.1:9222")
+    monkeypatch.setattr(config, "STATE_FILE", tmp_path / "missing.json")
+    monkeypatch.setattr(parser, "browser_context", fake_browser_context)
+    monkeypatch.setattr(parser, "_goto", lambda page, url: None)
+    monkeypatch.setattr(parser, "close_popups", lambda page: None)
+    monkeypatch.setattr(parser, "ensure_address", lambda page: None)
+    monkeypatch.setattr(parser, "cart_is_empty", lambda page: False)
+    monkeypatch.setattr(parser, "open_green_modal", lambda page: None)
+    monkeypatch.setattr(parser, "parse_green_prices", lambda page: [{"id": "1"}])
+
+    assert parser.fetch_green_prices() == [{"id": "1"}]
+    assert seen["storage_state"] is None
+
+
+def test_fetch_green_prices_requires_state_without_cdp(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "CDP_URL", "")
+    monkeypatch.setattr(config, "STATE_FILE", tmp_path / "missing.json")
+
+    with pytest.raises(FileNotFoundError):
+        parser.fetch_green_prices()
 
 
 # ---------------------------------------------------------------------------

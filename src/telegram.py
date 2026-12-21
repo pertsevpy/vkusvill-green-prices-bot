@@ -97,6 +97,10 @@ def send_telegram(text: str) -> bool:
         logger.warning("Пустое сообщение — отправка в Telegram пропущена")
         return False
 
+    if config.DRY_RUN:
+        logger.info("DRY_RUN: сообщение в Telegram не отправлено:\n%s", text)
+        return True
+
     token = config.TG_TOKEN
     chat_id = config.TG_CHAT_ID
     if not token or not chat_id:

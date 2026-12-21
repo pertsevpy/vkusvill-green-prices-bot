@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from contextlib import contextmanager
+from html import unescape
 from pathlib import Path
 from typing import Iterator
 from urllib.parse import urljoin
@@ -30,6 +31,7 @@ USER_AGENT = (
 DEFAULT_TIMEOUT_MS = 20_000
 MODAL_CONTAINER = "#js-modal-cart-prods-items"
 GREEN_TITLE = "Зелёные ценники"
+GREEN_SHOW_ALL = "#js-Delivery__Order-green-show-all"
 
 POPUP_SELECTORS = (
     ".js-cookie-warning-close",
@@ -63,12 +65,34 @@ def browser_context(
     *,
     headless: bool | None = None,
     storage_state: Path | str | None = None,
+    cdp_url: str | None = None,
 ) -> Iterator[tuple[BrowserContext, Page]]:
-    """Открыть Chromium и вернуть (context, page), гарантированно закрыв браузер."""
+    """Вернуть (context, page): свой Chromium или подключение к Chrome по CDP."""
     if headless is None:
         headless = config.HEADLESS
+    if cdp_url is None:
+        cdp_url = config.CDP_URL
 
     with sync_playwright() as playwright:
+        if cdp_url:
+            browser = playwright.chromium.connect_over_cdp(cdp_url)
+            if browser.contexts:
+                context = browser.contexts[0]
+            else:
+                context = browser.new_context(locale="ru-RU")
+            page = context.new_page()
+            page.set_default_timeout(DEFAULT_TIMEOUT_MS)
+            page.bring_to_front()
+            try:
+                yield context, page
+            finally:
+                try:
+                    page.close()
+                except Exception:
+                    logger.debug("Не удалось закрыть вкладку CDP", exc_info=True)
+            # Внешний Chrome не закрываем: им может пользоваться человек.
+            return
+
         browser = playwright.chromium.launch(headless=headless)
         try:
             context = browser.new_context(
@@ -161,8 +185,20 @@ def add_first_piece_product(page: Page) -> bool:
     cards = page.locator(
         '.ProductCard[data-id]:has(button.js-delivery__basket--add[data-step="1"])'
     )
-    if cards.count() == 0:
-        raise RuntimeError("Не найдено ни одного штучного товара на главной")
+    # Карточки на главной ленивые: без прокрутки остаются скелетонами
+    # с классом _lazyView и без data-id / кнопки «В корзину».
+    try:
+        page.locator(".ProductCard").first.wait_for(
+            state="attached", timeout=DEFAULT_TIMEOUT_MS
+        )
+        page.locator(".ProductCard").first.scroll_into_view_if_needed()
+    except PlaywrightTimeoutError as exc:
+        raise RuntimeError("На главной не найдены карточки товаров") from exc
+
+    try:
+        cards.first.wait_for(state="visible", timeout=DEFAULT_TIMEOUT_MS)
+    except PlaywrightTimeoutError as exc:
+        raise RuntimeError("Не найдено ни одного штучного товара на главной") from exc
 
     card = cards.first
     card.scroll_into_view_if_needed()
@@ -184,19 +220,29 @@ def open_green_modal(page: Page) -> None:
     close_popups(page)
     ensure_address(page)
 
-    show_all = page.get_by_text("Показать все", exact=True).first
+    # Секция «Зелёные ценники» в корзине ленивая: карточки и кнопка
+    # «Показать все» активируются после прокрутки (событие колеса мыши).
+    page.mouse.move(600, 400)
+    page.mouse.wheel(0, 400)
+
+    show_all = page.locator(GREEN_SHOW_ALL)
     try:
         show_all.wait_for(state="visible", timeout=DEFAULT_TIMEOUT_MS)
+        page.wait_for_selector(
+            f"{GREEN_SHOW_ALL}:not(._hidden)", timeout=DEFAULT_TIMEOUT_MS
+        )
         show_all.click()
     except PlaywrightTimeoutError as exc:
         raise RuntimeError(
-            "В корзине не найдена ссылка «Показать все». "
+            "В корзине не найдена активная кнопка «Показать все». "
             "Проверьте, что корзина не пуста и селекторы актуальны."
         ) from exc
 
     try:
         page.wait_for_selector(
-            ".VV_StandartModal__Inner", state="visible", timeout=DEFAULT_TIMEOUT_MS
+            ".VV_StandartModal__Inner:visible",
+            state="visible",
+            timeout=DEFAULT_TIMEOUT_MS,
         )
         title = (
             page.locator(".VV_StandartModal__Inner:visible .VV_StandartModal__Title")
@@ -267,6 +313,9 @@ def _parse_card(card: Locator) -> dict | None:
             url = urljoin(f"{BASE_URL}/", href)
         if not name:
             name = re.sub(r"\s+", " ", link.text_content() or "").strip()
+    if name:
+        # Сайт местами отдаёт в title двойные сущности вида &amp;nbsp;.
+        name = re.sub(r"\s+", " ", unescape(name)).strip()
     if not name:
         name = f"Товар {item_id}"
 
@@ -313,13 +362,14 @@ def parse_green_prices(page: Page) -> list[dict]:
 
 def fetch_green_prices() -> list[dict]:
     """Полный цикл: сессия → адрес → корзина → модалка → список товаров."""
-    if not config.STATE_FILE.exists():
+    if not config.CDP_URL and not config.STATE_FILE.exists():
         raise FileNotFoundError(
             f"Файл сессии не найден: {config.STATE_FILE}. "
             "Запустите python scripts/init_state.py"
         )
 
-    with browser_context(storage_state=config.STATE_FILE) as (_context, page):
+    storage_state = None if config.CDP_URL else config.STATE_FILE
+    with browser_context(storage_state=storage_state) as (_context, page):
         _goto(page, f"{BASE_URL}/")
         close_popups(page)
         ensure_address(page)

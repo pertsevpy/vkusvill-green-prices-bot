@@ -46,7 +46,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    if not config.STATE_FILE.exists():
+    if not config.CDP_URL and not config.STATE_FILE.exists():
         print(
             f"Файл сессии не найден: {config.STATE_FILE}. "
             "Сначала выполните: python scripts/init_state.py",
@@ -59,8 +59,9 @@ def main() -> int:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         out_path = ROOT / "docs" / "dumps" / f"modal_{stamp}.html"
 
+    storage_state = None if config.CDP_URL else config.STATE_FILE
     with browser_context(
-        headless=bool(args.headless), storage_state=config.STATE_FILE
+        headless=bool(args.headless), storage_state=storage_state
     ) as (_context, page):
         page.goto(BASE_URL, wait_until="domcontentloaded")
         close_popups(page)

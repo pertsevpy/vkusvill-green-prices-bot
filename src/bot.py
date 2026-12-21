@@ -58,10 +58,10 @@ def main() -> None:
     """Первый прогон сразу, затем бесконечный цикл с graceful shutdown."""
     configure_logging()
 
-    if not config.TG_TOKEN or not config.TG_CHAT_ID:
+    if not config.DRY_RUN and (not config.TG_TOKEN or not config.TG_CHAT_ID):
         logger.error("Не заданы TG_TOKEN и/или TG_CHAT_ID — заполните .env")
         raise SystemExit(1)
-    if not config.STATE_FILE.exists():
+    if not config.CDP_URL and not config.STATE_FILE.exists():
         logger.error(
             "Файл сессии %s не найден. Запустите: python scripts/init_state.py",
             config.STATE_FILE,
@@ -80,10 +80,13 @@ def main() -> None:
     signal.signal(signal.SIGINT, _handle_signal)
 
     logger.info(
-        "Бот запущен: интервал %d с, MIN_ITEMS=%d, MIN_DROP_PCT=%s",
+        "Бот запущен: интервал %d с, MIN_ITEMS=%d, MIN_DROP_PCT=%s, "
+        "DRY_RUN=%s, CDP=%s",
         config.INTERVAL_SEC,
         config.MIN_ITEMS,
         config.MIN_DROP_PCT,
+        config.DRY_RUN,
+        config.CDP_URL or "нет",
     )
 
     while not stop_event.is_set():
