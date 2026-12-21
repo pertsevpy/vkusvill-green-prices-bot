@@ -40,7 +40,8 @@ main()
 ### `src/parser.py`
 
 - `fetch_green_prices() -> list[dict]` — полный цикл:
-  - открывает Chromium с `storage_state` из `state.json`;
+  - открывает Chromium с `storage_state` из `state.json` либо подключается
+    к уже запущенному Chrome по `CDP_URL`;
   - `close_popups()` — cookie-баннер и онбординг;
   - `ensure_address()` — проверяет `_no_delivery` / `_no_address`;
   - `cart_is_empty()` и `add_first_piece_product()` — наполняет корзину,
@@ -52,7 +53,9 @@ main()
 - `parse_green_prices(page)` фильтрует карточки без маркера
   `data-is-green="Y"` и возвращает поля
   `id, name, url, price, old_price, unit, is_green, max_qty`.
-- `browser_context(...)` — контекстный менеджер для скриптов и `fetch_*`.
+- `browser_context(...)` — контекстный менеджер для скриптов и `fetch_*`;
+  поддерживает запуск своего Chromium и `chromium.connect_over_cdp()`.
+  В CDP-режиме закрывается только созданная вкладка, внешний Chrome остаётся.
 - `AddressNotSelectedError` — сигнал о протухшей сессии.
 
 ### `src/state.py`
@@ -69,7 +72,8 @@ main()
 ### `src/telegram.py`
 
 - `send_telegram(text) -> bool` — POST `sendMessage`, `parse_mode=HTML`,
-  `disable_web_page_preview=true`.
+  `disable_web_page_preview=true`; при `DRY_RUN=1` сообщение только
+  логируется.
 - `format_updates(new_items, price_drops) -> str` — одно сообщение из блоков
   🟢 и 🟡.
 - `format_new_items(new_items) -> str` — legacy-обёртка только с новыми.
@@ -78,13 +82,15 @@ main()
 ### `src/config.py`
 
 Чтение окружения и `.env`: `TG_TOKEN`, `TG_CHAT_ID`, `INTERVAL_SEC`,
-`HEADLESS`, `MIN_ITEMS`, `MIN_DROP_PCT`. Пути: `STATE_FILE`, `ITEMS_FILE`.
-Невалидные числа/булевы значения приводят к понятной ошибке при старте.
+`HEADLESS`, `MIN_ITEMS`, `MIN_DROP_PCT`, `DRY_RUN`, `CDP_URL`.
+Пути: `STATE_FILE`, `ITEMS_FILE`. Невалидные числа/булевы значения
+приводят к понятной ошибке при старте.
 
 ### `src/bot.py`
 
 - `main()` — проверка конфигурации, обработка `SIGTERM`/`SIGINT`,
-  бесконечный цикл с ожиданием `stop_event`.
+  бесконечный цикл с ожиданием `stop_event`. Без `CDP_URL` требуется
+  `state.json`; при `DRY_RUN=1` Telegram-токен не проверяется.
 - `check_once()` — один полный цикл.
 - `configure_logging()` — формат
   `%(asctime)s %(levelname)s %(message)s`.

@@ -50,8 +50,14 @@
 
 ## Кнопка «Показать все»
 
-В корзине — текстовая ссылка `text=Показать все` рядом с блоком
-`text=Зелёные ценники`. В модалке — `.ProductCardFTTotal__Bottom .VV_Button`.
+В корзине — кнопка `#js-Delivery__Order-green-show-all` рядом с блоком
+«Зелёные ценники» (внутри неё текст `Показать все`). Пока секция не
+загружена, у кнопки класс `_hidden` и `opacity: 0`, а карточки — скелетоны
+`_lazyView`. В модалке — `.ProductCardFTTotal__Bottom .VV_Button`.
+
+> ⚠️ Секция «Зелёные ценники» в корзине ленивая. После открытия `/cart/`
+> нужно прокрутить страницу (событие колеса мыши): без этого карточки
+> остаются скелетонами, а кнопка «Показать все» — скрытой.
 
 ## Порядок открытия модалки
 
@@ -59,7 +65,12 @@
 page.goto("https://vkusvill.ru/cart/", wait_until="networkidle")
 close_popups(page)          # cookie + онбординг
 ensure_address(page)        # _no_delivery / _no_address → ошибка
-page.get_by_text("Показать все", exact=True).first.click()
+page.mouse.move(600, 400)
+page.mouse.wheel(0, 400)    # будим ленивую секцию «Зелёные ценники»
+page.wait_for_selector(
+    "#js-Delivery__Order-green-show-all:not(._hidden)", timeout=20_000
+)
+page.locator("#js-Delivery__Order-green-show-all").click()
 page.wait_for_selector(".VV_StandartModal__Inner", state="visible", timeout=20_000)
 title = (
     page.locator(".VV_StandartModal__Inner:visible .VV_StandartModal__Title")

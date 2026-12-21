@@ -5,6 +5,9 @@
 Проект: Telegram-бот, парсит «Зелёные ценники» vkusvill.ru через Playwright.
 Язык: Python 3.11.
 Инфраструктура: см. `README.md`, `docs/ARCHITECTURE.md`.
+Если QRATOR блокирует Playwright-браузер, используйте `CDP_URL` (подключение
+к обычному Chrome); `DRY_RUN=1` позволяет проверить цикл без отправки
+в Telegram.
 
 ## Твоя зона ответственности
 

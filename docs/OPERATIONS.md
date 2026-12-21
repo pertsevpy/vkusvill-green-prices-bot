@@ -105,6 +105,7 @@ docker logs --since 2h vv-green 2>&1 \
 
 | Симптом | Причина | Лечение |
 |---|---|---|
+| Сайт отвечает `401`/`403` в окне Playwright (`QRATOR`) | антибот блокирует браузер, запущенный Playwright | запустить обычный Chrome с remote debugging и использовать `CDP_URL` (см. ниже) |
 | `Файл сессии ... не найден` | нет `state.json` | `python scripts/init_state.py` |
 | `Адрес доставки не выбран` | `state.json` протух | пересоздать сессию |
 | В корзине нет блока «Зелёные ценники» | корзина пуста / изменилась вёрстка | проверить `cart_is_empty()`, снять дамп |
@@ -115,6 +116,33 @@ docker logs --since 2h vv-green 2>&1 \
 | Снимок не обновляется | результат < `MIN_ITEMS` | проверить дамп, при необходимости снизить порог |
 | `state.json` в git | утечка сессии | он в `.gitignore`; удалить из индекса и пересоздать сессию |
 | Бот сразу завершился | не заданы `TG_TOKEN`/`TG_CHAT_ID` или нет `state.json` | см. сообщение в логе, заполнить `.env` |
+
+## CDP-режим (обычный Chrome)
+
+Если QRATOR блокирует Chromium, запущенный Playwright, откройте обычный
+Chrome с remote debugging:
+
+```bash
+google-chrome --remote-debugging-port=9222 \
+  --user-data-dir="$HOME/.local/share/vv-green-chrome" \
+  --no-first-run --no-default-browser-check \
+  https://vkusvill.ru/
+```
+
+Выберите адрес доставки в этом окне и оставьте Chrome запущенным. В `.env`:
+
+```env
+CDP_URL=http://127.0.0.1:9222
+DRY_RUN=1
+```
+
+Бот будет открывать новую вкладку в этом Chrome, выполнять проверку
+и закрывать вкладку; само окно Chrome не закрывается. `state.json`
+в этом режиме не нужен, `HEADLESS` не применяется. Для реальной отправки
+заполните `TG_TOKEN`/`TG_CHAT_ID` и установите `DRY_RUN=0`.
+
+CDP-порт должен быть доступен только с localhost: не публикуйте его
+во внешнюю сеть.
 
 ## Обновление селекторов
 
