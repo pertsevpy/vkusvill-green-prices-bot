@@ -97,14 +97,17 @@ def send_telegram(text: str) -> bool:
         logger.warning("Пустое сообщение — отправка в Telegram пропущена")
         return False
 
-    if config.DRY_RUN:
-        logger.info("DRY_RUN: сообщение в Telegram не отправлено:\n%s", text)
+    if config.debug_mode():
+        logger.info("Отладка: сообщение в Telegram не отправлено:\n%s", text)
         return True
 
     token = config.TG_TOKEN
     chat_id = config.TG_CHAT_ID
     if not token or not chat_id:
-        raise RuntimeError("TG_TOKEN и TG_CHAT_ID должны быть заданы")
+        logger.warning(
+            "TG_TOKEN и TG_CHAT_ID не заданы — сообщение не отправлено."
+        )
+        return False
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload = {

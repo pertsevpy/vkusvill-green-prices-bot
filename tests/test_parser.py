@@ -238,12 +238,19 @@ def test_send_telegram_payload(monkeypatch):
     assert calls["json"]["disable_web_page_preview"] is True
 
 
-def test_send_telegram_requires_credentials(monkeypatch):
+def test_send_telegram_without_credentials_does_not_call_api(monkeypatch, caplog):
+    def fail_post(*args, **kwargs):
+        raise AssertionError("requests.post не должен вызываться без credentials")
+
     monkeypatch.setattr(config, "TG_TOKEN", "")
     monkeypatch.setattr(config, "TG_CHAT_ID", "")
     monkeypatch.setattr(config, "DRY_RUN", False)
-    with pytest.raises(RuntimeError):
-        telegram.send_telegram("<b>hi</b>")
+    monkeypatch.setattr(telegram.requests, "post", fail_post)
+
+    with caplog.at_level("INFO"):
+        assert telegram.send_telegram("<b>hi</b>") is True
+    assert "Отладка" in caplog.text
+    assert "<b>hi</b>" in caplog.text
 
 
 def test_send_telegram_dry_run_does_not_call_api(monkeypatch, caplog):
@@ -257,7 +264,7 @@ def test_send_telegram_dry_run_does_not_call_api(monkeypatch, caplog):
 
     with caplog.at_level("INFO"):
         assert telegram.send_telegram("<b>demo</b>") is True
-    assert "DRY_RUN" in caplog.text
+    assert "Отладка" in caplog.text
     assert "<b>demo</b>" in caplog.text
 
 
@@ -476,6 +483,9 @@ def test_check_once_sends_and_saves(monkeypatch):
     ]
     saved = []
     sent = []
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    monkeypatch.setattr(config, "DRY_RUN", False)
     monkeypatch.setattr(config, "MIN_ITEMS", 3)
     monkeypatch.setattr(bot, "fetch_green_prices", lambda: items)
     monkeypatch.setattr(bot, "load_last", lambda: {})
@@ -504,3 +514,41 @@ def test_check_once_logs_parse_error_and_does_not_save(monkeypatch, caplog):
 
     assert saved == []
     assert "Парсинг упал" in caplog.text
+
+
+def test_check_once_debug_prints_parsed_data_without_sending(monkeypatch, capsys):
+    items = [
+        {"id": "1", "name": "Товар A", "url": "https://vkusvill.ru/goods/1/",
+         "price": "50", "unit": "шт"},
+        {"id": "2", "name": "Товар B", "url": "https://vkusvill.ru/goods/2/",
+         "price": "60", "unit": "шт"},
+        {"id": "3", "name": "Товар C", "url": "https://vkusvill.ru/goods/3/",
+         "price": "70", "unit": "шт"},
+    ]
+    saved = []
+    sent = []
+
+    monkeypatch.setattr(config, "TG_TOKEN", "")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    monkeypatch.setattr(config, "MIN_ITEMS", 3)
+    monkeypatch.setattr(bot, "fetch_green_prices", lambda: items)
+    monkeypatch.setattr(bot, "load_last", lambda: {})
+    monkeypatch.setattr(bot, "diff_items", lambda current, previous: (current, []))
+    monkeypatch.setattr(bot, "send_telegram", lambda text: sent.append(text) or True)
+    monkeypatch.setattr(bot, "save_last", lambda value: saved.append(value))
+
+    bot.check_once()
+
+    captured = capsys.readouterr()
+    assert sent == []
+    assert saved == [items]
+    assert "Отладка: данные парсинга" in captured.out
+    assert "Всего товаров в модалке: 3" in captured.out
+    assert "Товар A" in captured.out
+
+
+def test_parse_args_headless_flags():
+    assert bot.parse_args([]).headless is None
+    assert bot.parse_args(["--headless"]).headless is True
+    assert bot.parse_args(["--no-headless"]).headless is False

@@ -71,6 +71,16 @@ MIN_DROP_PCT = _env_float("MIN_DROP_PCT", 0.0)
 STATE_FILE = _env_path("STATE_FILE", BASE_DIR / "state.json")
 ITEMS_FILE = _env_path("ITEMS_FILE", BASE_DIR / "data" / "last_items.json")
 
+
+def telegram_configured() -> bool:
+    """True, если заданы и TG_TOKEN, и TG_CHAT_ID."""
+    return bool(TG_TOKEN and TG_CHAT_ID)
+
+
+def debug_mode() -> bool:
+    """Режим отладки: не слать в Telegram, а печатать данные парсинга."""
+    return DRY_RUN or not telegram_configured()
+
 if INTERVAL_SEC <= 0:
     raise ValueError("INTERVAL_SEC должен быть больше нуля")
 if MIN_ITEMS < 0:

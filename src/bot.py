@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import logging
 import signal
 import threading
@@ -19,6 +20,69 @@ def configure_logging(level: int = logging.INFO) -> None:
         level=level,
         format="%(asctime)s %(levelname)s %(message)s",
     )
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Разобрать аргументы командной строки."""
+    parser = argparse.ArgumentParser(
+        description="Telegram-бот «Зелёные ценники» VkusVill.",
+    )
+    parser.add_argument(
+        "--headless",
+        dest="headless",
+        action="store_true",
+        default=None,
+        help="Запустить браузер без окна (переопределяет HEADLESS).",
+    )
+    parser.add_argument(
+        "--no-headless",
+        dest="headless",
+        action="store_false",
+        help="Показать окно браузера (переопределяет HEADLESS).",
+    )
+    return parser.parse_args(argv)
+
+
+def _format_item_line(item: dict) -> str:
+    unit = str(item.get("unit") or "").strip()
+    unit_suffix = f" ₽/{unit}" if unit else " ₽"
+    name = item.get("name") or "—"
+    url = item.get("url") or ""
+    return (
+        f"  {item.get('id')} | {name} | "
+        f"{item.get('price')}{unit_suffix} | {url}"
+    )
+
+
+def _print_debug(
+    items: list[dict],
+    new_items: list[dict],
+    price_drops: list[dict],
+) -> None:
+    """Напечатать в консоль данные, полученные парсингом (режим отладки)."""
+    print("=== Отладка: данные парсинга ===")
+    print(f"Всего товаров в модалке: {len(items)}")
+
+    if new_items:
+        print(f"\n🟢 Новые зелёные ценники ({len(new_items)}):")
+        for item in new_items:
+            print(_format_item_line(item))
+
+    if price_drops:
+        print(f"\n🟡 Снижение цены ({len(price_drops)}):")
+        for item in price_drops:
+            line = _format_item_line(item)
+            old_price = item.get("price_changed_from", item.get("old_price"))
+            drop_pct = item.get("drop_pct")
+            if old_price is not None:
+                line += f" | было {old_price} ₽"
+            if drop_pct is not None:
+                line += f" | −{drop_pct}%"
+            print(line)
+
+    if not new_items and not price_drops:
+        print("Изменений нет.")
+    print()
 
 
 def check_once() -> None:
@@ -46,7 +110,9 @@ def check_once() -> None:
     new_items, price_drops = diff_items(items, previous)
     logger.info("Новых: %d, снижений: %d", len(new_items), len(price_drops))
 
-    if new_items or price_drops:
+    if config.debug_mode():
+        _print_debug(items, new_items, price_drops)
+    elif new_items or price_drops:
         message = format_updates(new_items, price_drops)
         if not send_telegram(message):
             logger.error("Не удалось отправить сообщение в Telegram")
@@ -54,13 +120,26 @@ def check_once() -> None:
     save_last(items)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     """Первый прогон сразу, затем бесконечный цикл с graceful shutdown."""
+    args = parse_args(argv)
     configure_logging()
 
-    if not config.DRY_RUN and (not config.TG_TOKEN or not config.TG_CHAT_ID):
-        logger.error("Не заданы TG_TOKEN и/или TG_CHAT_ID — заполните .env")
-        raise SystemExit(1)
+    if args.headless is not None:
+        config.HEADLESS = args.headless
+
+    if not config.telegram_configured():
+        logger.warning(
+            "TG_TOKEN и/или TG_CHAT_ID не заданы — Telegram отключён. "
+            "Работаю в режиме отладки: данные парсинга выводятся в консоль, "
+            "запросы к api.telegram.org не выполняются."
+        )
+    elif config.DRY_RUN:
+        logger.info(
+            "DRY_RUN=1 — сообщения в Telegram не отправляются, "
+            "данные парсинга выводятся в консоль."
+        )
+
     if not config.CDP_URL and not config.STATE_FILE.exists():
         logger.error(
             "Файл сессии %s не найден. Запустите: python scripts/init_state.py",
@@ -81,11 +160,12 @@ def main() -> None:
 
     logger.info(
         "Бот запущен: интервал %d с, MIN_ITEMS=%d, MIN_DROP_PCT=%s, "
-        "DRY_RUN=%s, CDP=%s",
+        "HEADLESS=%s, отладка=%s, CDP=%s",
         config.INTERVAL_SEC,
         config.MIN_ITEMS,
         config.MIN_DROP_PCT,
-        config.DRY_RUN,
+        config.HEADLESS,
+        config.debug_mode(),
         config.CDP_URL or "нет",
     )
 
