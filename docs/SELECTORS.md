@@ -14,8 +14,14 @@
 | Корзина (не пустая) | `a.js-delivery__basketHeader:not(.DeliveryBasket__stateEmpty)` | — |
 | Сумма | `.js-delivery__basket--totals_products-price .UniversMainIcBtn__TextPrice` | — |
 | Cookie-баннер | `.js-cookie-warning-close` | закрывать перед кликами |
+| Онбординг (fader) | `.VV25_OnboardingModal__Fader` | клик закрывает; закрывать раньше остальных попапов |
 | Онбординг | `button.js-vv25-onboarding-closer` | закрывать перед кликами |
+| Купон «−200 ₽ от 1000 ₽» | `#js-cart-yellow-promocode .VV_ModalCloser` | autoshow в корзине; закрывать до прокрутки и кликов |
 | `body.modal-open` | ⚠️ НЕ использовать как маркер нужной модалки | ставится при любом попапе |
+
+> Порядок закрытия попапов важен: если виден онбординг-fader, он
+> перехватывает клики и по кнопке закрытия купона. Сначала закрываем fader,
+> затем купон. Это делает `close_popups()` в `src/parser.py`.
 
 ## Карточка товара (листинг / главная)
 
@@ -63,7 +69,7 @@
 
 ```python
 page.goto("https://vkusvill.ru/cart/", wait_until="networkidle")
-close_popups(page)          # cookie + онбординг
+close_popups(page)          # cookie + онбординг + купон
 ensure_address(page)        # _no_delivery / _no_address → ошибка
 page.mouse.move(600, 400)
 page.mouse.wheel(0, 400)    # будим ленивую секцию «Зелёные ценники»
@@ -125,5 +131,6 @@ page.wait_for_selector(
 - [ ] Проверить `.js-datalayer-catalog-list-price` (цена — число?).
 - [ ] Проверить `data-is-green="Y"` (фильтр зелёных работает?).
 - [ ] Проверить `a.ProductCard__link[title]` (имя полное?).
+- [ ] Проверить закрытие онбординга и купона корзины.
 - [ ] Обновить этот документ и `src/parser.py`.
 - [ ] Прогнать `pytest`.

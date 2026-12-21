@@ -42,11 +42,12 @@ main()
 - `fetch_green_prices() -> list[dict]` — полный цикл:
   - открывает Chromium с `storage_state` из `state.json` либо подключается
     к уже запущенному Chrome по `CDP_URL`;
-  - `close_popups()` — cookie-баннер и онбординг;
+  - `close_popups()` — cookie-баннер, онбординг и купон корзины;
   - `ensure_address()` — проверяет `_no_delivery` / `_no_address`;
   - `cart_is_empty()` и `add_first_piece_product()` — наполняет корзину,
     если она пуста;
-  - `open_green_modal()` — `/cart/` → «Показать все» → проверка заголовка;
+  - `open_green_modal()` — `/cart/` → закрытие попапов и прокрутка →
+    «Показать все» → проверка заголовка;
   - `parse_green_prices()` — карточки из `#js-modal-cart-prods-items`.
 - `parse_price(s) -> float` — нормализация `"1 131" → 1131.0`,
   `"175,50" → 175.5`, нечисловое → `0.0`.
