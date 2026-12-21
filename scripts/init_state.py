@@ -28,7 +28,9 @@ def main() -> int:
     state_path = config.STATE_FILE
     state_path.parent.mkdir(parents=True, exist_ok=True)
 
-    with browser_context(headless=False) as (context, page):
+    # init_state создаёт state.json для локального Playwright-браузера,
+    # поэтому игнорируем CDP_URL, даже если он задан в .env.
+    with browser_context(headless=False, cdp_url="") as (context, page):
         page.goto(BASE_URL, wait_until="domcontentloaded")
         close_popups(page)
         try:

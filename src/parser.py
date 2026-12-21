@@ -133,7 +133,13 @@ def browser_context(
 
     with sync_playwright() as playwright:
         if cdp_url:
-            browser = playwright.chromium.connect_over_cdp(cdp_url)
+            try:
+                browser = playwright.chromium.connect_over_cdp(cdp_url)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Не удалось подключиться к Chrome по CDP_URL={cdp_url!r}. "
+                    "Проверьте, что Chrome запущен с --remote-debugging-port."
+                ) from exc
             if browser.contexts:
                 context = browser.contexts[0]
             else:
