@@ -92,6 +92,10 @@ POPUP_SELECTORS = (
     "#js-cart-yellow-promocode .VV_ModalCloser",
 )
 
+ADDRESS_BUTTON = "button.HeaderATDToggler__Link"
+ADDRESS_INPUT = "#js-my-addresses-address"
+ADDRESS_SUGGEST = "li.js-suggest"
+
 
 class AddressNotSelectedError(RuntimeError):
     """Адрес доставки не выбран или сохранённая сессия устарела."""
@@ -241,19 +245,92 @@ def _wait_for_green_show_all(page: Page) -> Locator:
     )
 
 
-def ensure_address(page: Page) -> None:
-    """Проверить, что в шапке выбран адрес доставки."""
-    button = page.locator("button.js-delivery__shopselect--form-show").first
+def address_is_selected(page: Page) -> bool:
+    """Выбран ли адрес доставки (по классу кнопки в шапке)."""
+    button = page.locator(ADDRESS_BUTTON).first
     if button.count() == 0:
-        logger.warning("Кнопка выбора адреса не найдена — проверка адреса пропущена")
+        return True  # не можем определить — не блокируем дальнейшую работу
+    classes = button.get_attribute("class") or ""
+    return "_no_delivery" not in classes and "_no_address" not in classes
+
+
+def _open_address_form(page: Page) -> None:
+    button = page.locator(ADDRESS_BUTTON).first
+    if button.count() == 0:
+        raise AddressNotSelectedError("Кнопка выбора адреса не найдена")
+    button.click()
+    page.wait_for_timeout(800)
+
+    add_button = page.get_by_text("Добавить новый адрес", exact=False).first
+    if add_button.count() > 0 and add_button.is_visible():
+        add_button.click()
+        page.wait_for_timeout(500)
+
+
+def _fill_address_and_pick_first_suggest(page: Page, address: str) -> None:
+    field = page.locator(ADDRESS_INPUT)
+    try:
+        field.wait_for(state="visible", timeout=DEFAULT_TIMEOUT_MS)
+    except PlaywrightTimeoutError as exc:
+        raise AddressNotSelectedError(
+            "Не найдено поле ввода адреса на странице"
+        ) from exc
+
+    field.fill(address)
+    page.wait_for_timeout(1500)
+
+    suggestion = page.locator(ADDRESS_SUGGEST).first
+    try:
+        suggestion.wait_for(state="visible", timeout=DEFAULT_TIMEOUT_MS)
+        suggestion.click()
+    except PlaywrightTimeoutError as exc:
+        raise AddressNotSelectedError(
+            f"Не удалось выбрать первое совпадение для адреса {address!r}"
+        ) from exc
+
+
+def _click_choose_address_button(page: Page) -> None:
+    buttons = page.locator("#js-my-addresses button:visible")
+    for index in range(buttons.count()):
+        button = buttons.nth(index)
+        try:
+            if button.inner_text().strip() == "Выбрать":
+                button.click()
+                return
+        except PlaywrightTimeoutError:
+            continue
+    raise AddressNotSelectedError("Не найдена кнопка «Выбрать» в окне адреса")
+
+
+def _choose_delivery_slot(page: Page) -> None:
+    slot = page.get_by_text("Ближайшие 2 часа", exact=False).first
+    try:
+        slot.wait_for(state="visible", timeout=DEFAULT_TIMEOUT_MS)
+        slot.click()
+    except PlaywrightTimeoutError:
+        logger.warning("Не найден слот «Ближайшие 2 часа» — пропускаем выбор слота")
+
+
+def select_address(page: Page, address: str | None = None) -> None:
+    """Подставить адрес из окружения и выбрать первое совпадение из подсказок."""
+    if address is None:
+        address = config.ADDRESS
+
+    if address_is_selected(page):
         return
 
-    classes = button.get_attribute("class") or ""
-    if "_no_delivery" in classes or "_no_address" in classes:
-        raise AddressNotSelectedError(
-            "Адрес доставки не выбран. Пересоздайте сессию: "
-            "python scripts/init_state.py"
-        )
+    logger.info("Адрес не выбран — подставляю %s", address)
+    _open_address_form(page)
+    _fill_address_and_pick_first_suggest(page, address)
+    _click_choose_address_button(page)
+    _choose_delivery_slot(page)
+
+
+def ensure_address(page: Page) -> None:
+    """Убедиться, что адрес доставки выбран; при необходимости выбрать из env."""
+    if address_is_selected(page):
+        return
+    select_address(page, config.ADDRESS)
 
 
 def cart_is_empty(page: Page) -> bool:

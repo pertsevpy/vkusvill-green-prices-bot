@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Одноразовая инициализация сессии VkusVill (state.json).
 
-Открывает браузер в видимом режиме, даёт выбрать адрес доставки вручную
-и сохраняет storage_state Playwright для последующих запусков бота.
+Открывает браузер, подставляет адрес из ADDRESS (по умолчанию «Москва»),
+выбирает первое совпадение из подсказок и сохраняет storage_state Playwright.
 """
 
 from __future__ import annotations
@@ -31,16 +31,6 @@ def main() -> int:
     with browser_context(headless=False) as (context, page):
         page.goto(BASE_URL, wait_until="domcontentloaded")
         close_popups(page)
-        print(
-            "1. Выберите адрес доставки в открытом браузере.\n"
-            "2. Закройте попапы, если они появились.\n"
-            "3. Вернитесь в терминал и нажмите Enter."
-        )
-        try:
-            input("Enter — сохранить сессию: ")
-        except EOFError:
-            print("\nВвод недоступен — сохраняю текущую сессию.")
-
         try:
             ensure_address(page)
         except AddressNotSelectedError as exc:

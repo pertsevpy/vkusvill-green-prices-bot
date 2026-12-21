@@ -378,6 +378,57 @@ def test_close_popups_closes_coupon_and_onboarding(page):
     assert not page.locator("#js-cart-yellow-promocode").is_visible()
 
 
+def test_address_is_selected(page):
+    page.set_content(
+        '<button class="HeaderATDToggler__Link _no_delivery">x</button>'
+    )
+    assert parser.address_is_selected(page) is False
+
+    page.set_content('<button class="HeaderATDToggler__Link">x</button>')
+    assert parser.address_is_selected(page) is True
+
+
+def test_select_address_uses_env_and_first_suggest(page, monkeypatch):
+    page.set_content(
+        """
+        <html><body>
+          <button id="addr" class="HeaderATDToggler__Link _no_delivery">
+            Выберите способ
+          </button>
+          <div id="js-my-addresses" style="display: none">
+            <textarea id="js-my-addresses-address"></textarea>
+            <ul id="sugg-list" style="display: none">
+              <li class="js-suggest">Москва, первое</li>
+              <li class="js-suggest">Москва, второе</li>
+            </ul>
+            <button id="choose" type="button">Выбрать</button>
+          </div>
+          <div id="slot" style="display: none">Ближайшие 2 часа</div>
+          <script>
+            document.querySelector("#addr").addEventListener("click", () => {
+              document.querySelector("#js-my-addresses").style.display = "block";
+            });
+            document
+              .querySelector("#js-my-addresses-address")
+              .addEventListener("input", () => {
+                document.querySelector("#sugg-list").style.display = "block";
+              });
+            document.querySelector("#choose").addEventListener("click", () => {
+              document.querySelector("#addr").className = "HeaderATDToggler__Link";
+              document.querySelector("#slot").style.display = "block";
+            });
+          </script>
+        </body></html>
+        """
+    )
+    monkeypatch.setattr(config, "ADDRESS", "Москва")
+
+    parser.select_address(page)
+
+    assert page.locator("#js-my-addresses-address").input_value() == "Москва"
+    assert parser.address_is_selected(page) is True
+
+
 def test_open_green_modal_checks_title_and_clicks_show_all(page, monkeypatch):
     page.set_content(
         """
