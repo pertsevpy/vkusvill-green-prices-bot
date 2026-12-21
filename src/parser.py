@@ -193,12 +193,24 @@ def browser_context(
 
 
 def _goto(page: Page, url: str) -> None:
-    try:
-        page.goto(url, wait_until="networkidle", timeout=DEFAULT_TIMEOUT_MS)
-    except PlaywrightTimeoutError:
-        # Долгие фоновые запросы сайта не должны ронять проверку:
-        # нужные элементы дальше ожидаются явно.
-        logger.warning("Страница %s долго не достигает networkidle, продолжаем", url)
+    last_abort: Exception | None = None
+    for _ in range(3):
+        try:
+            page.goto(url, wait_until="networkidle", timeout=DEFAULT_TIMEOUT_MS)
+            return
+        except PlaywrightTimeoutError:
+            # Долгие фоновые запросы сайта не должны ронять проверку:
+            # нужные элементы дальше ожидаются явно.
+            logger.warning("Страница %s долго не достигает networkidle, продолжаем", url)
+            return
+        except Exception as exc:
+            if "ERR_ABORTED" not in str(exc):
+                raise
+            last_abort = exc
+            logger.debug("Навигация %s прервана, повторяю", url)
+            page.wait_for_timeout(1500)
+    if last_abort is not None:
+        raise last_abort
 
 
 def _text_content(locator: Locator) -> str:
@@ -366,7 +378,6 @@ def add_first_piece_product(page: Page) -> bool:
         return False
 
     logger.info("Корзина пуста — добавляем первый штучный товар")
-    _goto(page, f"{BASE_URL}/")
     close_popups(page)
     ensure_address(page)
 
