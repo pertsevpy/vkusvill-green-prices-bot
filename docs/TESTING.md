@@ -26,6 +26,8 @@ pytest --browser-channel chrome
 ```
 
 Unit- и fixture-тесты не обращаются к сети и не используют Telegram.
+Те же тесты запускаются в CI (`.github/workflows/tests.yml`) на каждый push
+в `main` и pull request.
 
 ## Unit-тесты (пример)
 
