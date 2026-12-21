@@ -129,6 +129,10 @@ google-chrome --remote-debugging-port=9222 \
   https://vkusvill.ru/
 ```
 
+На Wayland порт `9222` может не открыться: добавьте
+`--ozone-platform=x11 --disable-gpu`. При ошибке sandbox — `--no-sandbox`
+(осознанно, это снижает изоляцию браузера).
+
 Выберите адрес доставки в этом окне и оставьте Chrome запущенным. В `.env`:
 
 ```env
