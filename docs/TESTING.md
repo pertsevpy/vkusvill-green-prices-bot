@@ -1,0 +1,127 @@
+# Тестирование
+
+## Уровни
+
+| Уровень | Что | Где |
+|---|---|---|
+| Unit | `parse_price`, `diff_items`, `format_*`, `load_last`/`save_last`, `check_once` | `tests/test_parser.py` |
+| Fixture | парсер на сохранённом HTML модалки | `tests/fixtures/modal_green_prices.html` |
+| Smoke | реальный запуск `fetch_green_prices()` | вручную / по расписанию вне репозитория |
+
+## Подготовка
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+playwright install chromium
+pytest
+```
+
+Если установить браузер Playwright нельзя, можно использовать системный
+Chrome:
+
+```bash
+pytest --browser-channel chrome
+```
+
+Unit- и fixture-тесты не обращаются к сети и не используют Telegram.
+
+## Unit-тесты (пример)
+
+```python
+# tests/test_parser.py
+import pytest
+from src.parser import parse_price
+from src.state import diff_items
+from src.telegram import format_updates
+
+@pytest.mark.parametrize("raw,expected", [
+    ("175", 175.0),
+    ("1 131", 1131.0),
+    ("1\u2009131", 1131.0),
+    ("175,50", 175.5),
+    ("", 0.0),
+    ("abc", 0.0),
+])
+def test_parse_price(raw, expected):
+    assert parse_price(raw) == expected
+
+
+def test_diff_new_and_drop():
+    prev = {"1": {"id": "1", "price": 100}, "2": {"id": "2", "price": 200}}
+    cur = [
+        {"id": "1", "price": "100", "name": "A", "url": "u1", "unit": "шт"},
+        {"id": "2", "price": "150", "name": "B", "url": "u2", "unit": "шт"},
+        {"id": "3", "price": "50", "name": "C", "url": "u3", "unit": "шт"},
+    ]
+    new, drops = diff_items(cur, prev)
+    assert [x["id"] for x in new] == ["3"]
+    assert [x["id"] for x in drops] == ["2"]
+    assert drops[0]["price_changed_from"] == 200.0
+    assert drops[0]["drop_pct"] == 25.0
+```
+
+Фактический набор тестов шире:
+
+- `parse_price`: пробелы, `\u2009`, запятая, валюта, пустая строка,
+  нечисловой мусор;
+- `diff_items`: новый товар, снижение, рост, равенство, порог
+  `min_drop_pct`, старый формат-список;
+- `state`: атомарная запись, нормализация цен в числа, миграция списка,
+  отсутствующий снимок, фикстура снимка;
+- `telegram`: ссылка в имени, экранирование кавычек и `&`, URL,
+  блок 🟡 со `<s>` и процентом, payload `sendMessage`, отсутствие
+  credentials;
+- `check_once`: пустой/короткий результат не сохраняется, валидный
+  результат сохраняется и отправляется, исключение парсера логируется.
+
+## Fixture-тест парсера
+
+```python
+def test_parse_modal_fixture(page):
+    html = Path("tests/fixtures/modal_green_prices.html").read_text(encoding="utf-8")
+    page.set_content(f"<html><body>{html}</body></html>")
+    items = parse_green_prices(page)
+    assert len(items) >= 3
+    assert all(x["is_green"] for x in items)
+    first = items[0]
+    assert first["id"] == "79018"
+    assert first["price"] == "175"
+    assert first["old_price"] == "292"
+    assert first["url"].startswith("https://vkusvill.ru/goods/")
+```
+
+В фикстуре 4 карточки: штучные и весовые товары, цена `1 131`
+с пробелом. Отдельный тест проверяет фильтрацию карточек без маркера
+`data-is-green="Y"`.
+
+## Smoke-тест (вручную)
+
+```bash
+# 1. Проверить, что модалка открывается и парсится
+python scripts/dump_modal.py --headless 0
+
+# 2. Проверить diff: два запуска подряд
+python -c "from src.parser import fetch_green_prices; \
+           items = fetch_green_prices(); \
+           print(len(items), items[0] if items else None)"
+# → N товаров; запустить ещё раз → те же N, new=0 при том же снимке
+```
+
+Для второго запуска можно сравнить снимок до/после:
+
+```bash
+python -c "from src.state import load_last; print(len(load_last()))"
+```
+
+## Чек-лист приёмки
+
+- [ ] `pytest tests/` — зелёный.
+- [ ] `python scripts/init_state.py` создаёт `state.json`.
+- [ ] Первый запуск не падает, `data/last_items.json` создан.
+- [ ] Второй запуск через 1 мин → «Изменений нет» (новых/снижений 0).
+- [ ] Ручное удаление товара из `last_items.json` → он приходит как новый.
+- [ ] Ручное изменение `price` в `last_items.json` (вверх) → приходит как снижение.
+- [ ] Пустой список (эмуляция) → снимок не перезаписан.
+- [ ] Telegram-сообщение: ссылка в имени, HTML не ломается на кавычках.

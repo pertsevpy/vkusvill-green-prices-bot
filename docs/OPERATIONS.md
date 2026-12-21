@@ -1,0 +1,140 @@
+# Эксплуатация
+
+## Деплой
+
+### Вариант A — systemd
+
+Проект должен быть установлен в `/opt/vv-green-bot` вместе с `.venv`,
+зависимостями и установленным Chromium. Сессию `state.json` удобно
+создать заранее на машине с графическим окружением.
+
+```bash
+sudo useradd --system --home-dir /opt/vv-green-bot \
+  --shell /usr/sbin/nologin vgbot
+sudo chown -R vgbot:vgbot /opt/vv-green-bot
+```
+
+```ini
+# /etc/systemd/system/vv-green-bot.service
+[Unit]
+Description=VkusVill green prices bot
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/vv-green-bot
+EnvironmentFile=/opt/vv-green-bot/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/vv-green-bot/.venv/bin/python -m src.bot
+Restart=always
+RestartSec=30
+User=vgbot
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now vv-green-bot
+systemctl status vv-green-bot
+```
+
+Права `vgbot` должны позволять чтение `state.json` и запись в `data/`.
+
+### Вариант B — Docker
+
+```bash
+docker build -t vv-green-bot .
+docker run -d --name vv-green \
+  --restart unless-stopped \
+  --env-file .env \
+  -v "$PWD/state.json:/app/state.json:ro" \
+  -v "$PWD/data:/app/data" \
+  vv-green-bot
+```
+
+`state.json` монтируется read-only; `last_items.json` пишется в `data/`
+(в контейнере это `/app/data/last_items.json` — значение по умолчанию
+для `ITEMS_FILE`). Перед запуском контейнера файл `state.json` должен уже
+существовать.
+
+## Логи
+
+Формат: `%(asctime)s %(levelname)s %(message)s`.
+
+Ключевые события:
+
+- `=== Проверка ===` — начало итерации;
+- `Модалка открыта: ...` — модалка найдена;
+- `Новых: N, снижений: M` — результат diff;
+- `Парсинг упал` — исключение в парсере (с traceback);
+- `Сообщение отправлено в Telegram` — доставка;
+- `Список зелёных ценников пуст ...` / `Товаров N < MIN_ITEMS=...` —
+  снимок не обновлён.
+
+```bash
+journalctl -u vv-green-bot -f
+# Для Docker:
+docker logs -f vv-green
+```
+
+Ошибки Playwright логируются с `log.exception` — stack trace сохраняется.
+
+## Мониторинг
+
+| Что | Как |
+|---|---|
+| Бот жив | `systemctl is-active vv-green-bot` / `docker inspect -f '{{.State.Running}}' vv-green` |
+| Проверки идут | `=== Проверка ===` в логе раз в `INTERVAL_SEC` |
+| Нет спама ошибок | счётчик `ERROR` в логе |
+| Telegram доставляет | лог `Сообщение отправлено в Telegram`, ответ API 200 |
+
+Проверить последнюю проверку:
+
+```bash
+# systemd
+journalctl -u vv-green-bot -o cat --since "-2 hours" \
+  | grep "=== Проверка ===" | tail -1
+
+# Docker
+docker logs --since 2h vv-green 2>&1 \
+  | grep "=== Проверка ===" | tail -1
+```
+
+## Типичные проблемы
+
+| Симптом | Причина | Лечение |
+|---|---|---|
+| `Файл сессии ... не найден` | нет `state.json` | `python scripts/init_state.py` |
+| `Адрес доставки не выбран` | `state.json` протух | пересоздать сессию |
+| В корзине нет блока «Зелёные ценники» | корзина пуста / изменилась вёрстка | проверить `cart_is_empty()`, снять дамп |
+| Открылась не та модалка | открылись «Забытые товары» | проверить текст заголовка и селекторы |
+| `Bad Request: can't parse entities` | неэкранированный `&`, `<`, `>` | `html.escape()` в `format_*` |
+| Капча | частые запуски или смена сети | увеличить `INTERVAL_SEC`, сменить IP; обхода капчи нет |
+| Chromium не стартует | нет зависимостей | `playwright install --with-deps chromium` |
+| Снимок не обновляется | результат < `MIN_ITEMS` | проверить дамп, при необходимости снизить порог |
+| `state.json` в git | утечка сессии | он в `.gitignore`; удалить из индекса и пересоздать сессию |
+| Бот сразу завершился | не заданы `TG_TOKEN`/`TG_CHAT_ID` или нет `state.json` | см. сообщение в логе, заполнить `.env` |
+
+## Обновление селекторов
+
+1. Запустить `python scripts/dump_modal.py --headless 0`.
+2. Сравнить вывод и сохранённый HTML (`docs/dumps/`) с `docs/SELECTORS.md`.
+3. Обновить селекторы в `src/parser.py` и документ `docs/SELECTORS.md`.
+4. Прогнать `pytest`.
+5. При необходимости обновить фикстуру
+   `tests/fixtures/modal_green_prices.html`.
+
+## Бэкапы
+
+- `data/last_items.json` — не критично: восстановится за один прогон.
+- `state.json` — критично: без него нужен ручной `scripts/init_state.py`.
+- `.env` — хранить в секретах, не в git.
+
+## Ротация
+
+- `state.json` — пересоздавать при ошибке «Адрес доставки не выбран»
+  или примерно раз в 30 дней.
+- `data/last_items.json` — не растёт (перезапись), чистить не нужно.
+- `docs/dumps/` — диагностические дампы, в git не попадают; можно
+  периодически удалять.

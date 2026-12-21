@@ -1,0 +1,129 @@
+# Бриф для агентов (AI / автономные исполнители)
+
+## Контекст
+
+Проект: Telegram-бот, парсит «Зелёные ценники» vkusvill.ru через Playwright.
+Язык: Python 3.11.
+Инфраструктура: см. `README.md`, `docs/ARCHITECTURE.md`.
+
+## Твоя зона ответственности
+
+Выбери одну или несколько зон — по задаче.
+
+### A. Parser Agent
+
+- **Файлы:** `src/parser.py`, `docs/SELECTORS.md`.
+- **Задача:** поддерживать `fetch_green_prices()` в рабочем состоянии.
+- **Вход:** HTML-дампы модалки / главной / корзины.
+- **Выход:** `list[dict]` с полями
+  `id, name, url, price, old_price, unit, is_green, max_qty`.
+- **Критерии:**
+  - `is_green == True` у всех элементов (карточки без маркера отбрасываются);
+  - `url` абсолютный (`https://vkusvill.ru/goods/...`);
+  - `price` — строка-число без пробелов;
+  - при смене вёрстки обновить `docs/SELECTORS.md` и фикстуру.
+- **Запрещено:** менять `diff_items`, `format_*`, `state.*`.
+
+### B. Diff Agent
+
+- **Файлы:** `src/state.py`, `docs/STATE.md`.
+- **Задача:** `diff_items(current, previous) -> (new_items, price_drops)`.
+- **Критерии:**
+  - новый `id` → `new_items`;
+  - тот же `id`, `price < prev.price` и `pct >= MIN_DROP_PCT` → `price_drops`
+    с полями `price_changed_from`, `drop_pct`;
+  - рост цены / равенство → ничего;
+  - `parse_price` устойчив к `"1 131"`, `"175,50"`, `""`.
+- **Запрещено:** трогать `src/parser.py`.
+
+### C. Telegram Agent
+
+- **Файлы:** `src/telegram.py`.
+- **Задача:** `format_updates(new, drops)` и `send_telegram(text)`.
+- **Критерии:**
+  - `parse_mode="HTML"`, `disable_web_page_preview=True`;
+  - ссылка **в имени товара**: `<a href="URL">NAME</a>`;
+  - `html.escape` для имени и URL;
+  - два блока: 🟢 новые, 🟡 снижение (со `<s>старая</s>` и `−X%`);
+  - одно сообщение на прогон.
+- **Запрещено:** использовать MarkdownV2.
+
+### D. Ops Agent
+
+- **Файлы:** `Dockerfile`, `docs/OPERATIONS.md`, systemd unit
+  (описывается в `docs/OPERATIONS.md`).
+- **Задача:** деплой, логи, healthcheck.
+- **Критерии:**
+  - `state.json` не в git;
+  - `last_items.json` в persistent volume (`/app/data`);
+  - graceful shutdown по `SIGTERM`;
+  - лог `=== Проверка ===` раз в `INTERVAL_SEC`.
+
+### E. QA Agent
+
+- **Файлы:** `tests/`, `docs/TESTING.md`.
+- **Задача:** unit + fixture + smoke.
+- **Критерии:**
+  - `pytest tests/` зелёный;
+  - покрыты: `parse_price`, `diff_items` (4 кейса), `format_updates`
+    (экранирование);
+  - fixture-тест на `modal_green_prices.html`.
+
+## Общие правила для всех агентов
+
+1. **Не менять контракты** между модулями без обновления документации.
+2. **Селекторы** — только в `parser.py`; при изменении синхронно
+   `docs/SELECTORS.md`.
+3. **Состояние** — только через `state.py`; не писать в `last_items.json`
+   напрямую.
+4. **HTML в Telegram** — только `html.escape`; никаких f-строк с сырыми
+   именами.
+5. **Пустой список** — не сохранять снимок (защита от шума).
+6. **Тесты** — при любом изменении `diff_items`/`parse_price`/`format_*`
+   добавить или обновить unit-тест.
+7. **Коммиты** — атомарные, Conventional Commits с зоной:
+   `feat(parser): ...`, `fix(state): ...`, `test: ...`, `docs: ...`.
+   Зоны: `parser`, `state` (diff), `telegram`, `bot`, `config`, `scripts`,
+   `tests`, `docs`, `build`.
+
+## Definition of Done (для любой задачи)
+
+- [ ] Код в `src/` соответствует контракту модуля.
+- [ ] `pytest tests/` зелёный.
+- [ ] Документ в `docs/` обновлён (если менялись селекторы/формат/поведение).
+- [ ] Нет секретов в коде и в git (`state.json`, `.env`).
+- [ ] Логи не содержат `ERROR` на штатном прогоне.
+
+## Как агенту проверить себя
+
+```bash
+# 1. unit
+pytest tests/ -q
+
+# 2. парсер на фикстуре
+pytest tests/test_parser.py::test_parse_modal_fixture -q
+
+# 3. dry-run парсера (без Telegram)
+python -c "from src.parser import fetch_green_prices; \
+           items = fetch_green_prices(); \
+           print(len(items), items[0] if items else None)"
+
+# 4. diff на синтетике
+python -c "from src.state import diff_items; \
+           print(diff_items([{'id':'1','price':'50','name':'A','url':'u','unit':'шт'}], \
+                            {'1':{'id':'1','price':100}}))"
+```
+
+## Эскалация
+
+Если:
+
+- селектор не находится после 3 попыток → приложить `inner_html()` контейнера;
+- `state.json` протух → запросить у человека `scripts/init_state.py`;
+- капча → остановить цикл, уведомить, увеличить `INTERVAL_SEC`.
+
+## Контакты / артефакты
+
+- Репозиторий: <https://github.com/pertsevpy/vkusvill-green-prices-bot>
+- Дампы: `docs/dumps/` (не в git, по запросу).
+- Секреты: `.env` (в секрет-хранилище).

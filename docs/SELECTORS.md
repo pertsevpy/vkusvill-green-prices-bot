@@ -1,0 +1,118 @@
+# Селекторы и разметка vkusvill.ru
+
+> Селекторы актуальны на 21.12.2026 (по дампам из исходного ТЗ).
+> При смене вёрстки обновлять здесь и в `src/parser.py`.
+
+## Шапка / состояние
+
+| Назначение | Селектор | Примечание |
+|---|---|---|
+| Кнопка адреса | `button.js-delivery__shopselect--form-show` | — |
+| Адрес НЕ выбран | класс `_no_delivery` на кнопке | `_no_address` тоже бывает |
+| Текст адреса | `.js-header-address-text` | — |
+| Корзина (пустая) | `a.js-delivery__basketHeader.DeliveryBasket__stateEmpty` | — |
+| Корзина (не пустая) | `a.js-delivery__basketHeader:not(.DeliveryBasket__stateEmpty)` | — |
+| Сумма | `.js-delivery__basket--totals_products-price .UniversMainIcBtn__TextPrice` | — |
+| Cookie-баннер | `.js-cookie-warning-close` | закрывать перед кликами |
+| Онбординг | `button.js-vv25-onboarding-closer` | закрывать перед кликами |
+| `body.modal-open` | ⚠️ НЕ использовать как маркер нужной модалки | ставится при любом попапе |
+
+## Карточка товара (листинг / главная)
+
+| Поле | Селектор |
+|---|---|
+| Карточка | `.ProductCard.js-product-v-tizer` |
+| `id` | `[data-id]` на `.ProductCard` |
+| Название (полное) | `a.ProductCard__link` → атрибут `title` |
+| Ссылка | `a.ProductCard__link` → `href` |
+| Цена (число) | `.js-datalayer-catalog-list-price` |
+| Старая цена | `.js-datalayer-catalog-list-price-old` |
+| Кнопка «В корзину» | `button.js-delivery__basket--add` |
+| Штучный товар | `[data-step="1"]` |
+| Весовой товар | `[data-step="0.1"]` |
+
+## Модалка «Зелёные ценники»
+
+| Назначение | Селектор |
+|---|---|
+| Контейнер модалки | `.VV_StandartModal__Inner` |
+| Заголовок | `.VV_StandartModal__Title` → текст `Зелёные ценники (-40%)` |
+| Тело (scroll) | `#js-modal-cart-prods-scroll` |
+| Список | `#js-modal-cart-prods-items` |
+| Один товар | `.js-modal-cart-prods__item` |
+| Карточка | `.ProductCard[data-id]` |
+| Маркер «зелёный» | `button[data-is-green="Y"]` |
+| `data-price-type="5"` | признак зелёного ценника |
+| `data-log-price-name` | `Green_Label,#9AE794` |
+
+> ⚠️ Класс заголовка `js-vv25-forgot-modal__title` **общий** с модалкой
+> «Забытые товары». Всегда проверять текст: `"Зелёные ценники" in title`.
+
+## Кнопка «Показать все»
+
+В корзине — текстовая ссылка `text=Показать все` рядом с блоком
+`text=Зелёные ценники`. В модалке — `.ProductCardFTTotal__Bottom .VV_Button`.
+
+## Порядок открытия модалки
+
+```python
+page.goto("https://vkusvill.ru/cart/", wait_until="networkidle")
+close_popups(page)          # cookie + онбординг
+ensure_address(page)        # _no_delivery / _no_address → ошибка
+page.get_by_text("Показать все", exact=True).first.click()
+page.wait_for_selector(".VV_StandartModal__Inner", state="visible", timeout=20_000)
+title = (
+    page.locator(".VV_StandartModal__Inner:visible .VV_StandartModal__Title")
+    .first.inner_text()
+)
+assert "Зелёные ценники" in title
+page.wait_for_selector(
+    "#js-modal-cart-prods-items .js-modal-cart-prods__item", timeout=20_000
+)
+```
+
+## Пример карточки (сокращённо)
+
+```html
+<div class="ProductCard js-product-v-tizer" data-id="79018">
+  <a class="ProductCard__link" title='Конфеты "Трюфель...", 200 г'
+     href="/goods/konfety-tryufel-iz-belogo-shokolada-79018/">
+    <span class="js-product-v-tizer__title-text">Конфеты "Трюфель..."</span>,
+    <span class="js-product-v-tizer__title-weight">200 г</span>
+  </a>
+  <span class="js-datalayer-catalog-list-price hidden">175</span>
+  <span class="js-datalayer-catalog-list-price-old hidden">292</span>
+  <span class="Price Price--gray Price--label">175 ₽/шт</span>
+  <button class="CartButton__content--add js-delivery__basket--add"
+          data-is-green="Y" data-price-type="5" data-step="1" data-max="2">
+    В корзину
+  </button>
+</div>
+```
+
+Полный пример из 4 карточек (включая весовые товары) — в
+`tests/fixtures/modal_green_prices.html`.
+
+## Что и как парсится
+
+- `price` / `old_price` берутся из `data-layer`-спанов; пробелы удаляются:
+  `"1 131" → "1131"`. Если спана цены нет, используется `.Price`.
+- `unit` определяется по тексту `.Price`: `/шт` или `/кг`.
+- `name` — атрибут `title` ссылки; fallback — текст ссылки.
+- `url` — относительный `href`, преобразованный в абсолютный через
+  `urljoin("https://vkusvill.ru/", href)`.
+- `max_qty` — `data-max` у кнопки с `data-is-green="Y"` (fallback —
+  у кнопки добавления).
+- Карточки без маркера `data-is-green="Y"` или без цены пропускаются;
+  дубликаты `data-id` отбрасываются.
+
+## Чек-лист при смене вёрстки
+
+- [ ] Проверить `.VV_StandartModal__Inner` (модалка открылась?).
+- [ ] Проверить `#js-modal-cart-prods-items` (список есть?).
+- [ ] Проверить `.ProductCard[data-id]` (карточки парсятся?).
+- [ ] Проверить `.js-datalayer-catalog-list-price` (цена — число?).
+- [ ] Проверить `data-is-green="Y"` (фильтр зелёных работает?).
+- [ ] Проверить `a.ProductCard__link[title]` (имя полное?).
+- [ ] Обновить этот документ и `src/parser.py`.
+- [ ] Прогнать `pytest`.
