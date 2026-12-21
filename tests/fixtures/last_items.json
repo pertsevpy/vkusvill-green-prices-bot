@@ -1,0 +1,22 @@
+{
+  "79018": {
+    "id": "79018",
+    "name": "Конфеты \"Трюфель из белого шоколада\", 200 г",
+    "url": "https://vkusvill.ru/goods/konfety-tryufel-iz-belogo-shokolada-79018/",
+    "price": 175,
+    "old_price": 292,
+    "unit": "шт",
+    "is_green": true,
+    "max_qty": "2"
+  },
+  "79019": {
+    "id": "79019",
+    "name": "Молоко ультрапастеризованное, 3,2%, 1 л",
+    "url": "https://vkusvill.ru/goods/moloko-ultrapasterizovannoe-3-2-79019/",
+    "price": 89,
+    "old_price": 149,
+    "unit": "шт",
+    "is_green": true,
+    "max_qty": "5"
+  }
+}

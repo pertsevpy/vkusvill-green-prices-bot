@@ -14,7 +14,7 @@ venv/
 !.env.example
 state.json
 data/
-last_items.json
+/last_items.json
 
 # Диагностические дампы
 docs/dumps/
