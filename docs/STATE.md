@@ -7,8 +7,9 @@
 | `state.json` | Playwright storage_state | сессия + адрес доставки | `STATE_FILE` |
 | `data/last_items.json` | JSON dict `id -> item` | последний снимок зелёных | `ITEMS_FILE` |
 
-Оба файла не попадают в git. `state.json` создаётся вручную через
-`scripts/init_state.py`, снимок — ботом.
+Оба файла не попадают в git. `state.json` создаётся через
+`scripts/init_state.py` (адрес подставляется из `ADDRESS`, по умолчанию
+«Москва»), снимок — ботом.
 
 В CDP-режиме (`CDP_URL`) `state.json` не используется: сессия и адрес
 доставки живут в профиле обычного Chrome, к которому подключается бот.

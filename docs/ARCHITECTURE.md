@@ -43,7 +43,8 @@ main()
   - открывает Chromium с `storage_state` из `state.json` либо подключается
     к уже запущенному Chrome по `CDP_URL`;
   - `close_popups()` — cookie-баннер, онбординг и купон корзины;
-  - `ensure_address()` — проверяет `_no_delivery` / `_no_address`;
+  - `ensure_address()` — проверяет адрес и при необходимости подставляет
+    `ADDRESS`, выбирая первое совпадение из подсказок;
   - `cart_is_empty()` и `add_first_piece_product()` — наполняет корзину,
     если она пуста;
   - `open_green_modal()` — `/cart/` → закрытие попапов и прокрутка →
@@ -86,7 +87,8 @@ main()
 ### `src/config.py`
 
 Чтение окружения и `.env`: `TG_TOKEN`, `TG_CHAT_ID`, `INTERVAL_SEC`,
-`HEADLESS`, `MIN_ITEMS`, `MIN_DROP_PCT`, `DRY_RUN`, `CDP_URL`, `STEALTH`.
+`HEADLESS`, `MIN_ITEMS`, `MIN_DROP_PCT`, `DRY_RUN`, `CDP_URL`, `STEALTH`,
+`ADDRESS`.
 Пути: `STATE_FILE`, `ITEMS_FILE`. Невалидные числа/булевы значения
 приводят к понятной ошибке при старте.
 
