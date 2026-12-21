@@ -73,8 +73,8 @@ main()
 ### `src/telegram.py`
 
 - `send_telegram(text) -> bool` — POST `sendMessage`, `parse_mode=HTML`,
-  `disable_web_page_preview=true`; при `DRY_RUN=1` сообщение только
-  логируется.
+  `disable_web_page_preview=true`; в режиме отладки сообщение только
+  логируется, а запрос к API не выполняется.
 - `format_updates(new_items, price_drops) -> str` — одно сообщение из блоков
   🟢 и 🟡.
 - `format_new_items(new_items) -> str` — legacy-обёртка только с новыми.
@@ -87,11 +87,18 @@ main()
 Пути: `STATE_FILE`, `ITEMS_FILE`. Невалидные числа/булевы значения
 приводят к понятной ошибке при старте.
 
+`telegram_configured()` возвращает `True`, когда заданы и токен, и chat_id;
+`debug_mode()` — `DRY_RUN or not telegram_configured()`. В режиме отладки
+`check_once()` печатает распарсенные данные в консоль вместо отправки
+в Telegram.
+
 ### `src/bot.py`
 
 - `main()` — проверка конфигурации, обработка `SIGTERM`/`SIGINT`,
-  бесконечный цикл с ожиданием `stop_event`. Без `CDP_URL` требуется
-  `state.json`; при `DRY_RUN=1` Telegram-токен не проверяется.
+  бесконечный цикл с ожиданием `stop_event`. Флаги `--headless`/
+  `--no-headless` переопределяют `HEADLESS`. Без `CDP_URL` требуется
+  `state.json`; при отсутствии Telegram-токена бот автоматически работает
+  в режиме отладки.
 - `check_once()` — один полный цикл.
 - `configure_logging()` — формат
   `%(asctime)s %(levelname)s %(message)s`.
