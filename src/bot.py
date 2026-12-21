@@ -8,9 +8,9 @@ import signal
 import threading
 
 from src import config
-from src.parser import fetch_green_prices
+from src.parser import fetch_green_prices, get_last_address
 from src.state import diff_items, load_last, save_last
-from src.telegram import format_updates, send_telegram
+from src.telegram import format_startup_message, format_updates, send_telegram
 
 logger = logging.getLogger(__name__)
 
@@ -169,9 +169,15 @@ def main(argv: list[str] | None = None) -> None:
         config.CDP_URL or "нет",
     )
 
+    startup_notified = False
     while not stop_event.is_set():
         try:
             check_once()
+            if not startup_notified:
+                address = get_last_address()
+                if address:
+                    send_telegram(format_startup_message(address))
+                    startup_notified = True
         except Exception:
             logger.exception("Непредвиденная ошибка в цикле проверки")
         stop_event.wait(config.INTERVAL_SEC)

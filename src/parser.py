@@ -97,6 +97,8 @@ ADDRESS_BUTTON = "button.HeaderATDToggler__Link"
 ADDRESS_INPUT = "#js-my-addresses-address"
 ADDRESS_SUGGEST = "li.js-suggest"
 
+_last_address: str = ""
+
 
 class AddressNotSelectedError(RuntimeError):
     """Адрес доставки не выбран или сохранённая сессия устарела."""
@@ -361,11 +363,32 @@ def select_address(page: Page, address: str | None = None) -> None:
     _choose_delivery_slot(page)
 
 
+def _current_address_text(page: Page) -> str:
+    el = page.locator(".js-header-address-text").first
+    if el.count() == 0:
+        return ""
+    return el.inner_text().strip()
+ 
+ 
+def _update_last_address(page: Page) -> None:
+    global _last_address
+    address = _current_address_text(page)
+    if address:
+        _last_address = address
+ 
+ 
+def get_last_address() -> str:
+    """Вернуть последний выбранный адрес (для уведомления о старте)."""
+    return _last_address
+ 
+ 
 def ensure_address(page: Page) -> None:
     """Убедиться, что адрес доставки выбран; при необходимости выбрать из env."""
     if address_is_selected(page):
+        _update_last_address(page)
         return
     select_address(page, config.ADDRESS)
+    _update_last_address(page)
 
 
 def cart_is_empty(page: Page) -> bool:

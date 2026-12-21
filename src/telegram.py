@@ -91,6 +91,14 @@ def format_new_items(new_items: list[dict]) -> str:
     return format_updates(new_items, [])
 
 
+def format_startup_message(address: str) -> str:
+    """Сообщение о том, что бот запущен и выбран адрес."""
+    lines = ["✅ Бот запущен"]
+    if address:
+        lines.append(f"📍 Адрес: {html_escape(address)}")
+    return "\n".join(lines)
+
+
 def send_telegram(text: str) -> bool:
     """Отправить HTML-сообщение через Telegram Bot API. True — доставлено."""
     if not text:

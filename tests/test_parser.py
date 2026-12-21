@@ -11,7 +11,7 @@ import pytest
 from src import bot, config, parser, telegram
 from src.parser import parse_green_prices, parse_price
 from src.state import diff_items, load_last, save_last
-from src.telegram import format_new_items, format_updates
+from src.telegram import format_new_items, format_startup_message, format_updates
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
@@ -207,6 +207,12 @@ def test_format_legacy_new_items():
         "unit": "шт",
     }
     assert format_new_items([item]) == format_updates([item], [])
+
+
+def test_format_startup_message():
+    msg = format_startup_message("Тестоград, улица Примерная, 1")
+    assert "Бот запущен" in msg
+    assert "Москва" in msg
 
 
 def test_send_telegram_payload(monkeypatch):
@@ -427,6 +433,14 @@ def test_select_address_uses_env_and_first_suggest(page, monkeypatch):
 
     assert page.locator("#js-my-addresses-address").input_value() == "Москва"
     assert parser.address_is_selected(page) is True
+
+
+def test_get_last_address_from_header(page):
+    page.set_content(
+        '<div class="js-header-address-text">Тестоград, улица Примерная, 1</div>'
+    )
+    parser._update_last_address(page)
+    assert parser.get_last_address() == "Тестоград, улица Примерная, 1"
 
 
 def test_open_green_modal_checks_title_and_clicks_show_all(page, monkeypatch):
