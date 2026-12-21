@@ -265,12 +265,22 @@ def _open_address_form(page: Page) -> None:
     if button.count() == 0:
         raise AddressNotSelectedError("Кнопка выбора адреса не найдена")
     button.click()
-    page.wait_for_timeout(800)
+
+    field = page.locator(ADDRESS_INPUT)
+    try:
+        field.wait_for(state="visible", timeout=3000)
+        return  # форма добавления адреса уже открыта
+    except PlaywrightTimeoutError:
+        pass
 
     add_button = page.get_by_text("Добавить новый адрес", exact=False).first
-    if add_button.count() > 0 and add_button.is_visible():
+    try:
+        add_button.wait_for(state="visible", timeout=DEFAULT_TIMEOUT_MS)
         add_button.click()
-        page.wait_for_timeout(500)
+    except PlaywrightTimeoutError:
+        raise AddressNotSelectedError(
+            "Не удалось открыть форму добавления адреса"
+        )
 
 
 def _fill_address_and_pick_first_suggest(page: Page, address: str) -> None:
