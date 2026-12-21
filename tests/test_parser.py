@@ -459,6 +459,19 @@ def test_open_green_modal_checks_title_and_clicks_show_all(page, monkeypatch):
     assert page.locator(".VV_StandartModal__Inner").is_visible()
 
 
+def test_open_green_modal_returns_false_when_no_green(page, monkeypatch):
+    page.set_content(
+        '<div id="js-Delivery__Order-green-state-empty" style="display:block">'
+        "Зелёных ценников сейчас нет"
+        "</div>"
+    )
+    monkeypatch.setattr(parser, "_goto", lambda target_page, url: None)
+    monkeypatch.setattr(parser, "close_popups", lambda target_page: None)
+    monkeypatch.setattr(parser, "ensure_address", lambda target_page: None)
+
+    assert parser.open_green_modal(page) is False
+
+
 # ---------------------------------------------------------------------------
 # CDP-режим
 # ---------------------------------------------------------------------------
@@ -479,7 +492,7 @@ def test_fetch_green_prices_cdp_skips_state_file(monkeypatch, tmp_path):
     monkeypatch.setattr(parser, "close_popups", lambda page: None)
     monkeypatch.setattr(parser, "ensure_address", lambda page: None)
     monkeypatch.setattr(parser, "cart_is_empty", lambda page: False)
-    monkeypatch.setattr(parser, "open_green_modal", lambda page: None)
+    monkeypatch.setattr(parser, "open_green_modal", lambda page: True)
     monkeypatch.setattr(parser, "parse_green_prices", lambda page: [{"id": "1"}])
 
     assert parser.fetch_green_prices() == [{"id": "1"}]

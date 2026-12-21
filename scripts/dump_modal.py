@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
 from src import config  # noqa: E402
 from src.parser import (  # noqa: E402
     BASE_URL,
+    GREEN_EMPTY,
     add_first_piece_product,
     browser_context,
     cart_is_empty,
@@ -69,11 +70,14 @@ def main() -> int:
         if cart_is_empty(page):
             add_first_piece_product(page)
 
-        open_green_modal(page)
-        items = parse_green_prices(page)
-
-        modal = page.locator(".VV_StandartModal__Inner").first
-        modal_html = modal.inner_html()
+        if not open_green_modal(page):
+            print("Зелёных ценников сейчас нет", file=sys.stderr)
+            items = []
+            modal_html = page.locator(GREEN_EMPTY).first.inner_html()
+        else:
+            items = parse_green_prices(page)
+            modal = page.locator(".VV_StandartModal__Inner").first
+            modal_html = modal.inner_html()
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(modal_html, encoding="utf-8")

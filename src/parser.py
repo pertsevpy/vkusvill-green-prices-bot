@@ -84,6 +84,7 @@ DEFAULT_TIMEOUT_MS = 20_000
 MODAL_CONTAINER = "#js-modal-cart-prods-items"
 GREEN_TITLE = "Зелёные ценники"
 GREEN_SHOW_ALL = "#js-Delivery__Order-green-show-all"
+GREEN_EMPTY = "#js-Delivery__Order-green-state-empty"
 
 POPUP_SELECTORS = (
     ".js-cookie-warning-close",
@@ -242,13 +243,19 @@ def close_popups(page: Page) -> None:
         _click_first_visible(page, selector)
 
 
-def _wait_for_green_show_all(page: Page) -> Locator:
-    """Дождаться активной кнопки «Показать все», закрывая всплывающие окна."""
+def _wait_for_green_show_all(page: Page) -> Locator | None:
+    """Дождаться активной кнопки «Показать все».
+
+    Возвращает None, если зелёных ценников сейчас нет.
+    """
     show_all = page.locator(GREEN_SHOW_ALL)
+    empty = page.locator(GREEN_EMPTY)
     deadline = time.monotonic() + DEFAULT_TIMEOUT_MS / 1000
     while time.monotonic() < deadline:
         # Купон или онбординг могут появиться не сразу и перехватить прокрутку.
         close_popups(page)
+        if empty.count() > 0 and empty.first.is_visible():
+            return None
         if show_all.count() > 0:
             classes = show_all.get_attribute("class") or ""
             if "_hidden" not in classes and show_all.is_visible():
@@ -413,8 +420,11 @@ def add_first_piece_product(page: Page) -> bool:
     return True
 
 
-def open_green_modal(page: Page) -> None:
-    """Перейти в корзину и открыть модалку «Зелёные ценники» → «Показать все»."""
+def open_green_modal(page: Page) -> bool:
+    """Перейти в корзину и открыть модалку «Зелёные ценники» → «Показать все».
+
+    Возвращает False, если зелёных ценников сейчас нет.
+    """
     _goto(page, CART_URL)
     close_popups(page)
     ensure_address(page)
@@ -422,6 +432,10 @@ def open_green_modal(page: Page) -> None:
     # Секция «Зелёные ценники» в корзине ленивая: карточки и кнопка
     # «Показать все» активируются после прокрутки (событие колеса мыши).
     show_all = _wait_for_green_show_all(page)
+    if show_all is None:
+        logger.info("Зелёных ценников сейчас нет")
+        return False
+
     try:
         show_all.click()
     except PlaywrightTimeoutError as exc:
@@ -456,6 +470,7 @@ def open_green_modal(page: Page) -> None:
         raise RuntimeError("В модалке «Зелёные ценники» не появились товары") from exc
 
     logger.info("Модалка открыта: %s", title)
+    return True
 
 
 def _green_marker(card: Locator) -> Locator | None:
@@ -568,5 +583,6 @@ def fetch_green_prices() -> list[dict]:
         if cart_is_empty(page):
             add_first_piece_product(page)
 
-        open_green_modal(page)
+        if not open_green_modal(page):
+            return []
         return parse_green_prices(page)
