@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import logging
+import time
 
 import requests
 
@@ -13,6 +14,9 @@ from src.parser import parse_price
 logger = logging.getLogger(__name__)
 
 MINUS = "−"
+
+TELEGRAM_MAX_ATTEMPTS = 3
+TELEGRAM_RETRY_DELAY_SEC = 2.0
 
 
 def html_escape(value: object) -> str:
@@ -99,6 +103,56 @@ def format_startup_message(address: str) -> str:
     return "\n".join(lines)
 
 
+def _post_message(
+    url: str, payload: dict, chat_id: str
+) -> requests.Response | None:
+    """Отправить одно сообщение с повторами при временных сбоях сети/API."""
+    for attempt in range(1, TELEGRAM_MAX_ATTEMPTS + 1):
+        try:
+            response = requests.post(url, json=payload, timeout=30)
+        except requests.RequestException as exc:
+            if attempt < TELEGRAM_MAX_ATTEMPTS:
+                delay = TELEGRAM_RETRY_DELAY_SEC * attempt
+                logger.warning(
+                    "Сетевая ошибка Telegram (chat_id=%s), попытка %d/%d: %s; "
+                    "повтор через %.0f с",
+                    chat_id,
+                    attempt,
+                    TELEGRAM_MAX_ATTEMPTS,
+                    exc,
+                    delay,
+                )
+                time.sleep(delay)
+                continue
+            logger.error(
+                "Не удалось отправить в Telegram (chat_id=%s) после %d попыток: %s",
+                chat_id,
+                TELEGRAM_MAX_ATTEMPTS,
+                exc,
+            )
+            logger.debug("Подробности сетевой ошибки Telegram", exc_info=True)
+            return None
+
+        # 429 и 5xx — временные ответы Telegram, имеет смысл повторить.
+        if response.status_code == 429 or response.status_code >= 500:
+            if attempt < TELEGRAM_MAX_ATTEMPTS:
+                delay = TELEGRAM_RETRY_DELAY_SEC * attempt
+                logger.warning(
+                    "Telegram временно недоступен (HTTP %s, chat_id=%s), "
+                    "попытка %d/%d; повтор через %.0f с",
+                    response.status_code,
+                    chat_id,
+                    attempt,
+                    TELEGRAM_MAX_ATTEMPTS,
+                    delay,
+                )
+                time.sleep(delay)
+                continue
+        return response
+
+    return None  # pragma: no cover
+
+
 def send_telegram(text: str) -> bool:
     """Отправить HTML-сообщение через Telegram Bot API. True — доставлено."""
     if not text:
@@ -126,10 +180,8 @@ def send_telegram(text: str) -> bool:
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
-        try:
-            response = requests.post(url, json=payload, timeout=30)
-        except requests.RequestException:
-            logger.exception("Ошибка сети при отправке в Telegram (chat_id=%s)", chat_id)
+        response = _post_message(url, payload, chat_id)
+        if response is None:
             results.append(False)
             continue
 

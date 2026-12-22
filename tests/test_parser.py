@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+import requests
 
 from src import bot, config, parser, telegram
 from src.parser import parse_green_prices, parse_green_slider, parse_price
@@ -267,6 +268,89 @@ def test_send_telegram_multiple_chat_ids(monkeypatch):
     assert telegram.send_telegram("<b>hi</b>") is True
     assert [chat_id for chat_id, _ in calls] == ["42", "43"]
     assert all(parse_mode == "HTML" for _, parse_mode in calls)
+
+
+def test_send_telegram_retries_after_network_error(monkeypatch, caplog):
+    class DummyResponse:
+        ok = True
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"ok": True}
+
+    calls = []
+
+    def fake_post(url, json, timeout):
+        calls.append(json["chat_id"])
+        if len(calls) < 3:
+            raise requests.exceptions.ConnectionError(
+                "('Connection aborted.', ConnectionResetError(104, "
+                "'Connection reset by peer'))"
+            )
+        return DummyResponse()
+
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    monkeypatch.setattr(telegram.requests, "post", fake_post)
+    monkeypatch.setattr(telegram.time, "sleep", lambda _delay: None)
+
+    with caplog.at_level("WARNING"):
+        assert telegram.send_telegram("<b>hi</b>") is True
+
+    assert calls == ["42", "42", "42"]
+    assert "повтор" in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_send_telegram_gives_up_after_network_retries(monkeypatch, caplog):
+    calls = []
+
+    def fake_post(url, json, timeout):
+        calls.append(json["chat_id"])
+        raise requests.exceptions.ConnectionError("Connection reset by peer")
+
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    monkeypatch.setattr(telegram.requests, "post", fake_post)
+    monkeypatch.setattr(telegram.time, "sleep", lambda _delay: None)
+
+    with caplog.at_level("WARNING"):
+        assert telegram.send_telegram("<b>hi</b>") is False
+
+    assert len(calls) == telegram.TELEGRAM_MAX_ATTEMPTS
+    assert "после" in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_send_telegram_continues_with_other_chat_after_failure(monkeypatch):
+    class DummyResponse:
+        ok = True
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"ok": True}
+
+    calls = []
+
+    def fake_post(url, json, timeout):
+        calls.append(json["chat_id"])
+        if json["chat_id"] == "42":
+            raise requests.exceptions.ConnectionError("Connection reset by peer")
+        return DummyResponse()
+
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42, 43")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    monkeypatch.setattr(telegram.requests, "post", fake_post)
+    monkeypatch.setattr(telegram.time, "sleep", lambda _delay: None)
+
+    assert telegram.send_telegram("<b>hi</b>") is False
+    assert calls.count("42") == telegram.TELEGRAM_MAX_ATTEMPTS
+    assert calls.count("43") == 1
 
 
 def test_tg_chat_ids_parses_comma_separated(monkeypatch):
