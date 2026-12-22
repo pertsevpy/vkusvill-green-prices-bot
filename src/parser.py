@@ -100,9 +100,46 @@ POPUP_SELECTORS = (
 ADDRESS_BUTTON = "button.HeaderATDToggler__Link"
 ADDRESS_INPUT = "#js-my-addresses-address"
 ADDRESS_SUGGEST = "li.js-suggest"
+ADDRESS_MODAL = "#js-my-addresses"
+ADDRESS_SAVED_ITEM = (
+    "#js-my-addresses-addresses-list .js-saved-addr-item"
+)
+ADDRESS_ADD_NEW = ".js-my-addresses-add-new-button"
 PRIVATE_HOUSE_TEXT = "Частный дом"
 
 _last_address: str = ""
+
+_ADDRESS_WORD_EQUIVALENTS = {
+    "ул": "улица",
+    "пл": "площадь",
+    "пр": "проспект",
+    "просп": "проспект",
+    "пер": "переулок",
+    "бульв": "бульвар",
+    "наб": "набережная",
+    "шос": "шоссе",
+    "г": "",
+    "гор": "",
+    "д": "",
+    "к": "",
+    "кв": "",
+    "корп": "",
+    "стр": "",
+    "оф": "",
+}
+_ADDRESS_SKIP_WORDS = frozenset(
+    {
+        "город",
+        "дом",
+        "квартира",
+        "корпус",
+        "строение",
+        "офис",
+        "помещение",
+        "россия",
+    }
+)
+_ADDRESS_NUMBER_RE = re.compile(r"\d+[a-zа-я]?", re.IGNORECASE)
 
 
 class AddressNotSelectedError(RuntimeError):
@@ -248,6 +285,40 @@ def _click_first_visible(page: Page, selector: str) -> None:
         page.wait_for_timeout(150)
 
 
+def _js_click(locator: Locator) -> bool:
+    """Нажать элемент через DOM, не дожидаясь анимаций и стабильности.
+
+    Обычный Playwright click может зависнуть, если окно браузера свёрнуто
+    и кадры не рисуются; такие клики делаем напрямую через DOM.
+    """
+    try:
+        locator.evaluate("element => element.click()")
+        return True
+    except Exception:
+        logger.debug("DOM-клик по элементу не удался", exc_info=True)
+        return False
+
+
+def _wait_visible_js(page: Page, selector: str, timeout_ms: int) -> bool:
+    """Ждать появления видимого элемента через DOM, без wait_for Playwright."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    while time.monotonic() < deadline:
+        if page.evaluate(
+            """(selector) => {
+                const element = document.querySelector(selector);
+                return !!element && !!(
+                    element.offsetWidth ||
+                    element.offsetHeight ||
+                    element.getClientRects().length
+                );
+            }""",
+            selector,
+        ):
+            return True
+        page.wait_for_timeout(200)
+    return False
+
+
 def close_popups(page: Page) -> None:
     """Закрыть cookie-баннер, онбординг и купон корзины, если они видны."""
     for selector in POPUP_SELECTORS:
@@ -351,24 +422,86 @@ def address_is_selected(page: Page) -> bool:
     return "_no_delivery" not in classes and "_no_address" not in classes
 
 
-def _open_address_form(page: Page) -> None:
+def _address_parts(address: str) -> tuple[str, frozenset[str]]:
+    """Разобрать адрес на номер дома и значимые слова для сравнения."""
+    raw = (address or "").lower().replace("ё", "е")
+    raw = (
+        raw.replace("пр-т", "проспект")
+        .replace("пр-д", "проезд")
+        .replace("б-р", "бульвар")
+    )
+    tokens = re.findall(r"[a-zа-я0-9]+", raw)
+    mapped: list[str] = []
+    for token in tokens:
+        token = _ADDRESS_WORD_EQUIVALENTS.get(token, token)
+        if token:
+            mapped.append(token)
+
+    numbers = [token for token in mapped if _ADDRESS_NUMBER_RE.fullmatch(token)]
+    words = frozenset(
+        token
+        for token in mapped
+        if len(token) > 1
+        and not _ADDRESS_NUMBER_RE.fullmatch(token)
+        and token not in _ADDRESS_SKIP_WORDS
+    )
+    return (numbers[-1] if numbers else "", words)
+
+
+def _is_specific_address(address: str) -> bool:
+    """Похож ли ADDRESS на конкретный адрес, а не только на город."""
+    return bool(re.search(r"\d", address or "")) or "," in (address or "")
+
+
+def _addresses_match(first: str, second: str) -> bool:
+    """Сравнить адреса устойчиво к сокращениям и инициалам."""
+    first_number, first_words = _address_parts(first)
+    second_number, second_words = _address_parts(second)
+
+    if first_number and second_number and first_number != second_number:
+        return False
+    if not first_words or not second_words:
+        return False
+    return first_words <= second_words or second_words <= first_words
+
+
+def _open_address_modal(page: Page) -> None:
+    """Открыть окно «Мои адреса» (без перехода к добавлению нового)."""
+    if page.evaluate(
+        """(selector) => {
+            const element = document.querySelector(selector);
+            return !!element && !!(element.offsetWidth || element.offsetHeight);
+        }""",
+        ADDRESS_MODAL,
+    ):
+        return
+
     button = page.locator(ADDRESS_BUTTON).first
     if button.count() == 0:
         raise AddressNotSelectedError("Кнопка выбора адреса не найдена")
-    button.click()
+    if not _js_click(button):
+        raise AddressNotSelectedError("Не удалось нажать кнопку выбора адреса")
+
+    if not _wait_visible_js(page, ADDRESS_MODAL, DEFAULT_TIMEOUT_MS):
+        raise AddressNotSelectedError("Не удалось открыть окно выбора адреса")
+
+
+def _open_address_form(page: Page) -> None:
+    """Открыть форму добавления нового адреса."""
+    _open_address_modal(page)
 
     field = page.locator(ADDRESS_INPUT)
-    try:
-        field.wait_for(state="visible", timeout=3000)
-        return  # форма добавления адреса уже открыта
-    except PlaywrightTimeoutError:
-        pass
+    if field.count() > 0 and field.first.is_visible():
+        return
 
-    add_button = page.get_by_text("Добавить новый адрес", exact=False).first
-    try:
-        add_button.wait_for(state="visible", timeout=DEFAULT_TIMEOUT_MS)
-        add_button.click()
-    except PlaywrightTimeoutError:
+    add_button = page.locator(ADDRESS_ADD_NEW).first
+    if add_button.count() == 0:
+        add_button = page.get_by_text("Добавить новый адрес", exact=False).first
+    if add_button.count() == 0:
+        raise AddressNotSelectedError("Не найдена кнопка «Добавить новый адрес»")
+
+    _js_click(add_button)
+    if not _wait_visible_js(page, ADDRESS_INPUT, DEFAULT_TIMEOUT_MS):
         raise AddressNotSelectedError(
             "Не удалось открыть форму добавления адреса"
         )
@@ -376,24 +509,23 @@ def _open_address_form(page: Page) -> None:
 
 def _fill_address_and_pick_first_suggest(page: Page, address: str) -> None:
     field = page.locator(ADDRESS_INPUT)
-    try:
-        field.wait_for(state="visible", timeout=DEFAULT_TIMEOUT_MS)
-    except PlaywrightTimeoutError as exc:
+    if not _wait_visible_js(page, ADDRESS_INPUT, DEFAULT_TIMEOUT_MS):
         raise AddressNotSelectedError(
             "Не найдено поле ввода адреса на странице"
-        ) from exc
+        )
 
     field.fill(address)
     page.wait_for_timeout(1500)
 
     suggestion = page.locator(ADDRESS_SUGGEST).first
-    try:
-        suggestion.wait_for(state="visible", timeout=DEFAULT_TIMEOUT_MS)
-        suggestion.click()
-    except PlaywrightTimeoutError as exc:
+    if not _wait_visible_js(page, ADDRESS_SUGGEST, DEFAULT_TIMEOUT_MS):
         raise AddressNotSelectedError(
-            f"Не удалось выбрать первое совпадение для адреса {address!r}"
-        ) from exc
+            "Не удалось выбрать первое совпадение для адреса из ADDRESS"
+        )
+    if not _js_click(suggestion):
+        raise AddressNotSelectedError(
+            "Не удалось выбрать первое совпадение для адреса из ADDRESS"
+        )
 
 
 def _click_save_address_button(page: Page) -> None:
@@ -407,8 +539,8 @@ def _click_save_address_button(page: Page) -> None:
             except PlaywrightTimeoutError:
                 continue
             if text in ("Сохранить", "Выбрать"):
-                button.click()
-                return
+                if _js_click(button):
+                    return
         page.wait_for_timeout(500)
     raise AddressNotSelectedError(
         "Не найдена кнопка «Сохранить»/«Выбрать» в окне адреса"
@@ -439,7 +571,7 @@ def _check_private_house(page: Page) -> None:
         return
     label = toggler.locator("label").first
     if label.count() > 0:
-        label.click()
+        _js_click(label)
 
 
 def _fill_address_details(page: Page) -> None:
@@ -454,9 +586,14 @@ def _fill_address_details(page: Page) -> None:
     toggler = page.locator(".VV_TogglerItem").filter(
         has_text=PRIVATE_HOUSE_TEXT
     ).first
-    try:
-        toggler.wait_for(state="visible", timeout=3000)
-    except PlaywrightTimeoutError:
+    deadline = time.monotonic() + 3
+    toggler_visible = False
+    while time.monotonic() < deadline:
+        if toggler.count() > 0 and toggler.is_visible():
+            toggler_visible = True
+            break
+        page.wait_for_timeout(200)
+    if not toggler_visible:
         # Дополнительные поля не запрашиваются.
         if has_flat:
             for label_text, value in flat_fields.items():
@@ -472,27 +609,120 @@ def _fill_address_details(page: Page) -> None:
 
 def _choose_delivery_slot(page: Page) -> None:
     slot = page.get_by_text("Ближайшие 2 часа", exact=False).first
-    try:
-        slot.wait_for(state="visible", timeout=DEFAULT_TIMEOUT_MS)
-        slot.click()
-    except PlaywrightTimeoutError:
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_MS / 1000
+    while time.monotonic() < deadline:
+        if slot.count() > 0 and slot.is_visible():
+            break
+        page.wait_for_timeout(200)
+    else:
         logger.warning("Не найден слот «Ближайшие 2 часа» — пропускаем выбор слота")
+        return
+    slot.evaluate("element => (element.closest('label') || element).click()")
+    page.wait_for_timeout(300)
+
+
+def _find_saved_address(page: Page, address: str) -> Locator | None:
+    """Найти сохранённый адрес, совпадающий с адресом из ADDRESS."""
+    if not _is_specific_address(address):
+        return None
+    items = page.locator(ADDRESS_SAVED_ITEM)
+    for index in range(items.count()):
+        item = items.nth(index)
+        title_locator = item.locator(".VV_Radio__Title").first
+        if title_locator.count() == 0:
+            continue
+        title = re.sub(
+            r"\s+", " ", unescape(_text_content(title_locator))
+        ).strip()
+        if _addresses_match(title, address):
+            return item
+    return None
+
+
+def _select_saved_address(
+    page: Page, item: Locator, address: str
+) -> None:
+    """Выбрать подходящий сохранённый адрес и подтвердить его."""
+    radio = item.locator("input[type='radio']").first
+    if radio.count() > 0 and not radio.is_checked():
+        label = item.locator("label").first
+        if label.count() > 0:
+            _js_click(label)
+        else:
+            _js_click(radio)
+
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_MS / 1000
+    while time.monotonic() < deadline:
+        clicked = page.evaluate(
+            """() => {
+                const buttons = [
+                    ...document.querySelectorAll(
+                        '#js-my-addresses .VV23_RWayModal__Footer button'
+                    )
+                ];
+                const button = buttons.find(
+                    (item) =>
+                        !item.closest('.VV23_RWayModal_Addresses__Form') &&
+                        (item.innerText || '').trim() === 'Выбрать' &&
+                        !item.classList.contains('_disabled') &&
+                        (item.offsetWidth || item.offsetHeight)
+                );
+                if (!button) return false;
+                button.click();
+                return true;
+            }"""
+        )
+        if clicked:
+            break
+        page.wait_for_timeout(200)
+    else:
+        raise AddressNotSelectedError(
+            "Не найдена кнопка «Выбрать» в окне адреса"
+        )
+
+    _choose_delivery_slot(page)
+    _wait_address_applied(page, address)
+
+
+def _wait_address_applied(page: Page, address: str) -> None:
+    """Дождаться, пока адрес в шапке станет равен адресу из ADDRESS."""
+    if page.locator(".js-header-address-text").count() == 0:
+        return
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_MS / 1000
+    while time.monotonic() < deadline:
+        if _addresses_match(_current_address_text(page), address):
+            return
+        page.wait_for_timeout(300)
+    raise AddressNotSelectedError(
+        "Адрес доставки не изменился на заданный в ADDRESS"
+    )
 
 
 def select_address(page: Page, address: str | None = None) -> None:
-    """Подставить адрес из окружения и выбрать первое совпадение из подсказок."""
+    """Сделать адрес из ADDRESS текущим адресом доставки."""
     if address is None:
         address = config.ADDRESS
 
     if address_is_selected(page):
+        current = _current_address_text(page)
+        if _addresses_match(current, address) or not _is_specific_address(address):
+            return
+        logger.info("Адрес доставки не совпадает с ADDRESS — переключаю")
+    else:
+        logger.info("Адрес доставки не выбран — подставляю адрес из ADDRESS")
+
+    _open_address_modal(page)
+    saved = _find_saved_address(page, address)
+    if saved is not None:
+        _select_saved_address(page, saved, address)
         return
 
-    logger.info("Адрес не выбран — подставляю %s", address)
     _open_address_form(page)
     _fill_address_and_pick_first_suggest(page, address)
     _fill_address_details(page)
     _click_save_address_button(page)
     _choose_delivery_slot(page)
+    _wait_address_applied(page, address)
 
 
 def _current_address_text(page: Page) -> str:
@@ -515,8 +745,8 @@ def get_last_address() -> str:
  
  
 def ensure_address(page: Page) -> None:
-    """Убедиться, что адрес доставки выбран; при необходимости выбрать из env."""
-    if address_is_selected(page):
+    """Сделать текущим адрес из ADDRESS (или оставить уже выбранный)."""
+    if page.locator(ADDRESS_BUTTON).count() == 0:
         _update_last_address(page)
         return
     select_address(page, config.ADDRESS)

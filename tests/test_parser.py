@@ -213,7 +213,7 @@ def test_format_legacy_new_items():
 def test_format_startup_message():
     msg = format_startup_message("Тестоград, улица Примерная, 1")
     assert "Бот запущен" in msg
-    assert "Москва" in msg
+    assert "Тестоград" in msg
 
 
 def test_send_telegram_payload(monkeypatch):
@@ -518,8 +518,8 @@ def test_select_address_uses_env_and_first_suggest(page, monkeypatch):
           <div id="js-my-addresses" style="display: none">
             <textarea id="js-my-addresses-address"></textarea>
             <ul id="sugg-list" style="display: none">
-              <li class="js-suggest">Москва, первое</li>
-              <li class="js-suggest">Москва, второе</li>
+              <li class="js-suggest">Тестоград, улица Примерная, 1</li>
+              <li class="js-suggest">Тестоград, улица Примерная, 2</li>
             </ul>
             <button id="choose" type="button">Выбрать</button>
           </div>
@@ -541,11 +541,14 @@ def test_select_address_uses_env_and_first_suggest(page, monkeypatch):
         </body></html>
         """
     )
-    monkeypatch.setattr(config, "ADDRESS", "Москва")
+    monkeypatch.setattr(config, "ADDRESS", "Тестоград, улица Примерная, 1")
 
     parser.select_address(page)
 
-    assert page.locator("#js-my-addresses-address").input_value() == "Москва"
+    assert (
+        page.locator("#js-my-addresses-address").input_value()
+        == "Тестоград, улица Примерная, 1"
+    )
     assert parser.address_is_selected(page) is True
 
 
@@ -555,6 +558,114 @@ def test_get_last_address_from_header(page):
     )
     parser._update_last_address(page)
     assert parser.get_last_address() == "Тестоград, улица Примерная, 1"
+
+
+def test_addresses_match_handles_abbreviations_and_numbers():
+    assert parser._addresses_match(
+        "Тестоград, улица А.Г. Примерная, 58",
+        "Тестоград, ул. Примерная, 58",
+    )
+    assert not parser._addresses_match(
+        "Тестоград, улица Примерная, 58",
+        "Тестоград, улица Примерная, 5",
+    )
+    assert not parser._addresses_match(
+        "Тестоград, улица Примерная, 58",
+        "Тестоград, площадь Примерная, 58",
+    )
+    assert parser._addresses_match(
+        "Тестоград, улица Примерная, 58",
+        "улица Примерная, 58",
+    )
+
+
+def test_ensure_address_switches_to_saved_matching_address(page, monkeypatch):
+    page.set_content(
+        """
+        <html><body>
+          <button id="addr" class="HeaderATDToggler__Link">Адрес</button>
+          <span class="js-header-address-text">Тестоград, улица Соседняя, 7</span>
+          <div id="js-my-addresses" style="display: none">
+            <ul id="js-my-addresses-addresses-list">
+              <li class="js-saved-addr-item" data-id="1">
+                <label>
+                  <input type="radio" name="ADDRESS_SAVED">
+                  <div class="VV_Radio__Title">Тестоград, улица Примерная, 1</div>
+                </label>
+              </li>
+            </ul>
+            <div class="VV23_RWayModal__Footer">
+              <button id="choose-saved" type="button">Выбрать</button>
+            </div>
+          </div>
+          <div id="slot">Ближайшие 2 часа</div>
+          <script>
+            const modal = document.querySelector("#js-my-addresses");
+            document.querySelector("#addr").addEventListener("click", () => {
+              modal.style.display = "block";
+            });
+            document.querySelector("#choose-saved").addEventListener("click", () => {
+              document.querySelector(".js-header-address-text").textContent =
+                "Тестоград, улица Примерная, 1";
+              modal.style.display = "none";
+            });
+          </script>
+        </body></html>
+        """
+    )
+    monkeypatch.setattr(config, "ADDRESS", "Тестоград, улица Примерная, 1")
+    parser._last_address = ""
+
+    parser.ensure_address(page)
+
+    assert (
+        parser._current_address_text(page)
+        == "Тестоград, улица Примерная, 1"
+    )
+    assert page.locator("input[type='radio']").is_checked() is True
+    assert parser.get_last_address() == "Тестоград, улица Примерная, 1"
+
+
+def test_ensure_address_does_not_switch_when_address_matches(page, monkeypatch):
+    page.set_content(
+        """
+        <button class="HeaderATDToggler__Link">Адрес</button>
+        <span class="js-header-address-text">Тестоград, улица Примерная, 1</span>
+        """
+    )
+    monkeypatch.setattr(config, "ADDRESS", "Тестоград, улица Примерная, 1")
+
+    def fail(target_page):
+        raise AssertionError("адрес не должен переключаться")
+
+    monkeypatch.setattr(parser, "_open_address_modal", fail)
+    parser.ensure_address(page)
+
+    assert (
+        parser._current_address_text(page)
+        == "Тестоград, улица Примерная, 1"
+    )
+
+
+def test_ensure_address_keeps_city_only_address(page, monkeypatch):
+    page.set_content(
+        """
+        <button class="HeaderATDToggler__Link">Адрес</button>
+        <span class="js-header-address-text">Тестоград, улица Соседняя, 7</span>
+        """
+    )
+    monkeypatch.setattr(config, "ADDRESS", "Тестоград")
+
+    def fail(target_page):
+        raise AssertionError("город без улицы не должен менять адрес")
+
+    monkeypatch.setattr(parser, "_open_address_modal", fail)
+    parser.ensure_address(page)
+
+    assert (
+        parser._current_address_text(page)
+        == "Тестоград, улица Соседняя, 7"
+    )
 
 
 def test_fill_address_details_checks_private_house_when_empty(page, monkeypatch):
