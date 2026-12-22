@@ -25,6 +25,7 @@
     "price": 175.0,
     "old_price": 292.0,
     "unit": "шт",
+    "rating": "4.8",
     "is_green": true,
     "max_qty": "2"
   }

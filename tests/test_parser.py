@@ -104,6 +104,7 @@ def test_save_and_load_snapshot(tmp_path):
                 "price": "1 131",
                 "old_price": "1 885",
                 "unit": "кг",
+                "rating": "4.8",
                 "is_green": True,
                 "max_qty": "3",
             }
@@ -116,6 +117,7 @@ def test_save_and_load_snapshot(tmp_path):
     assert data["1"]["id"] == "1"
     assert data["1"]["price"] == 1131.0
     assert data["1"]["old_price"] == 1885.0
+    assert data["1"]["rating"] == "4.8"
     assert not (tmp_path / "last_items.json.tmp").exists()
     assert load_last(path) == data
 
@@ -178,6 +180,58 @@ def test_format_drop_block():
     assert "🟢" not in msg
     assert "<s>200 ₽</s>" in msg
     assert "−25.0%" in msg
+
+
+def test_format_includes_rating_in_new_and_drop_lines():
+    new = [
+        {
+            "id": "731",
+            "name": "Бананы",
+            "url": "https://vkusvill.ru/goods/banany-731/",
+            "price": "103",
+            "old_price": "172",
+            "unit": "кг",
+            "rating": "4.8",
+        }
+    ]
+    drops = [
+        {
+            "id": "731",
+            "name": "Бананы",
+            "url": "https://vkusvill.ru/goods/banany-731/",
+            "price": "90",
+            "unit": "кг",
+            "rating": "4.8",
+            "price_changed_from": 172.0,
+            "drop_pct": 47.7,
+        }
+    ]
+
+    new_msg = format_updates(new, [])
+    drop_msg = format_updates([], drops)
+
+    assert (
+        '• <a href="https://vkusvill.ru/goods/banany-731/">Бананы</a> '
+        "(★ 4.8) — 103 ₽/кг (было <s>172 ₽</s>)"
+    ) in new_msg
+    assert (
+        '• <a href="https://vkusvill.ru/goods/banany-731/">Бананы</a> '
+        "(★ 4.8) — 90 ₽/кг <s>172 ₽</s> (−47.7%)"
+    ) in drop_msg
+
+
+def test_format_omits_rating_when_absent():
+    items = [
+        {
+            "id": "1",
+            "name": "Товар",
+            "url": "https://vkusvill.ru/goods/1/",
+            "price": "50",
+            "unit": "шт",
+        }
+    ]
+    msg = format_updates(items, [])
+    assert "(★" not in msg
 
 
 def test_format_empty_updates_returns_empty_string():
@@ -408,12 +462,14 @@ def test_parse_modal_fixture(page):
     assert first["old_price"] == "292"
     assert first["unit"] == "шт"
     assert first["max_qty"] == "2"
+    assert first["rating"] == "4.8"
     assert first["url"] == (
         "https://vkusvill.ru/goods/konfety-tryufel-iz-belogo-shokolada-79018/"
     )
 
     by_id = {item["id"]: item for item in items}
     assert by_id["79020"]["unit"] == "кг"
+    assert by_id["79019"]["rating"] == ""
     assert by_id["79021"]["price"] == "1131"
     assert by_id["79021"]["old_price"] == "1885"
     assert by_id["79021"]["unit"] == "кг"
@@ -451,6 +507,27 @@ def test_parse_modal_filters_non_green(page):
     items = parse_green_prices(page)
     assert [item["id"] for item in items] == ["1"]
     assert items[0]["url"] == "https://vkusvill.ru/goods/green-1/"
+
+
+def test_parse_rating_normalizes_comma(page):
+    page.set_content(
+        """
+        <html><body>
+          <div id="js-modal-cart-prods-items">
+            <div class="ProductCard" data-id="1">
+              <a class="ProductCard__link" title="Товар" href="/goods/1/"></a>
+              <span class="js-datalayer-catalog-list-price">10</span>
+              <span class="Price">10 ₽/шт</span>
+              <div class="ProductCard__ratingText">4,8</div>
+              <button class="js-delivery__basket--add"
+                      data-is-green="Y" data-max="1">В корзину</button>
+            </div>
+          </div>
+        </body></html>
+        """
+    )
+    items = parse_green_prices(page)
+    assert items[0]["rating"] == "4.8"
 
 
 def test_parse_unescapes_entities_in_name(page):

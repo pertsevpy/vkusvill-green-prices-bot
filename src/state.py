@@ -59,6 +59,8 @@ def _normalize_item(item: dict) -> dict:
     normalized["price"] = parse_price(normalized.get("price"))
     if "old_price" in normalized:
         normalized["old_price"] = parse_price(normalized.get("old_price"))
+    if "rating" in normalized:
+        normalized["rating"] = str(normalized.get("rating") or "").strip()
     return normalized
 
 

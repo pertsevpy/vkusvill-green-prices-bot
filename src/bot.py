@@ -47,9 +47,11 @@ def _format_item_line(item: dict) -> str:
     unit = str(item.get("unit") or "").strip()
     unit_suffix = f" ₽/{unit}" if unit else " ₽"
     name = item.get("name") or "—"
+    rating = str(item.get("rating") or "").strip()
+    rating_suffix = f" (★ {rating})" if rating else ""
     url = item.get("url") or ""
     return (
-        f"  {item.get('id')} | {name} | "
+        f"  {item.get('id')} | {name}{rating_suffix} | "
         f"{item.get('price')}{unit_suffix} | {url}"
     )
 

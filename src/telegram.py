@@ -47,9 +47,14 @@ def _price_suffix(item: dict) -> str:
     return f" ₽/{html_escape(unit)}" if unit else " ₽"
 
 
+def _rating_suffix(item: dict) -> str:
+    rating = str(item.get("rating") or "").strip()
+    return f" (★ {html_escape(rating)})" if rating else ""
+
+
 def _new_item_line(item: dict) -> str:
     line = (
-        f"• {_item_name(item)} — "
+        f"• {_item_name(item)}{_rating_suffix(item)} — "
         f"{_format_price(item.get('price'))}{_price_suffix(item)}"
     )
     old_price = item.get("old_price")
@@ -60,7 +65,7 @@ def _new_item_line(item: dict) -> str:
 
 def _drop_item_line(item: dict) -> str:
     line = (
-        f"• {_item_name(item)} — "
+        f"• {_item_name(item)}{_rating_suffix(item)} — "
         f"{_format_price(item.get('price'))}{_price_suffix(item)}"
     )
     old_price = item.get("price_changed_from", item.get("old_price"))

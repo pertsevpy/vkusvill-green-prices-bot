@@ -55,6 +55,7 @@
 | Ссылка | `a.ProductCard__link` → `href` |
 | Цена (число) | `.js-datalayer-catalog-list-price` |
 | Старая цена | `.js-datalayer-catalog-list-price-old` |
+| Рейтинг | `.ProductCard__ratingText` (`4.8`) |
 | Кнопка «В корзину» | `button.js-delivery__basket--add` |
 | Штучный товар | `[data-step="1"]` |
 | Весовой товар | `[data-step="0.1"]` |
@@ -176,6 +177,7 @@ page.wait_for_selector(
 - `price` / `old_price` берутся из `data-layer`-спанов; пробелы удаляются:
   `"1 131" → "1131"`. Если спана цены нет, используется `.Price`.
 - `unit` определяется по тексту `.Price`: `/шт` или `/кг`.
+- `rating` — текст `.ProductCard__ratingText` (например, `4.8`).
 - `name` — атрибут `title` ссылки; fallback — текст ссылки.
 - `url` — относительный `href`, преобразованный в абсолютный через
   `urljoin("https://vkusvill.ru/", href)`.

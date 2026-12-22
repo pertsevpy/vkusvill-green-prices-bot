@@ -59,7 +59,7 @@ main()
   `"175,50" → 175.5`, нечисловое → `0.0`.
 - `parse_green_prices(page)` фильтрует карточки без маркера
   `data-is-green="Y"` и возвращает поля
-  `id, name, url, price, old_price, unit, is_green, max_qty`.
+  `id, name, url, price, old_price, unit, rating, is_green, max_qty`.
 - `browser_context(...)` — контекстный менеджер для скриптов и `fetch_*`;
   поддерживает запуск своего Chromium и `chromium.connect_over_cdp()`.
   В CDP-режиме закрывается только созданная вкладка, внешний Chrome остаётся.

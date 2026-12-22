@@ -89,6 +89,7 @@ GREEN_EMPTY = "#js-Delivery__Order-green-state-empty"
 GREEN_NOT_EMPTY = "#js-Delivery__Order-green-state-not-empty"
 GREEN_CARDS = ".js-order-form-green-labels .ProductCard[data-id]"
 GREEN_LAZY = ".js-section-block-lazy[data-code=\"cart_green_labels\"]"
+PRODUCT_RATING = ".ProductCard__ratingText"
 
 POPUP_SELECTORS = (
     ".js-cookie-warning-close",
@@ -165,6 +166,12 @@ def _normalize_price_text(raw: str) -> str:
     cleaned = re.sub(r"\s+", "", raw or "")
     match = re.search(r"\d+(?:[.,]\d+)?", cleaned)
     return match.group(0) if match else ""
+
+
+def _normalize_rating(raw: str) -> str:
+    """Оставить от текста рейтинга число: «4,8» → «4.8»."""
+    match = re.search(r"\d+(?:[.,]\d+)?", raw or "")
+    return match.group(0).replace(",", ".") if match else ""
 
 
 @contextmanager
@@ -932,6 +939,9 @@ def _parse_card(card: Locator, *, require_green: bool = True) -> dict | None:
     old_price = _normalize_price_text(
         _text_content(card.locator(".js-datalayer-catalog-list-price-old"))
     )
+    rating = _normalize_rating(
+        _text_content(card.locator(PRODUCT_RATING))
+    )
 
     max_qty = ""
     if marker is not None:
@@ -948,6 +958,7 @@ def _parse_card(card: Locator, *, require_green: bool = True) -> dict | None:
         "price": price,
         "old_price": old_price,
         "unit": _extract_unit(card),
+        "rating": rating,
         "is_green": True,
         "max_qty": max_qty,
     }
