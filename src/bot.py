@@ -8,7 +8,7 @@ import signal
 import threading
 
 from src import config
-from src.parser import fetch_green_prices, get_last_address
+from src.parser import BrowserConnectionError, fetch_green_prices, get_last_address
 from src.state import diff_items, load_last, save_last
 from src.telegram import format_startup_message, format_updates, send_telegram
 
@@ -90,6 +90,10 @@ def check_once() -> None:
     logger.info("=== Проверка ===")
     try:
         items = fetch_green_prices()
+    except BrowserConnectionError as exc:
+        # Chrome не запущен / CDP недоступен — краткое предупреждение без traceback.
+        logger.warning("%s", exc)
+        return
     except Exception:
         # Сюда попадают сетевые ошибки, таймауты Playwright, протухшая сессия.
         logger.exception("Парсинг упал")

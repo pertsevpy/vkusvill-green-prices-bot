@@ -105,6 +105,10 @@ class AddressNotSelectedError(RuntimeError):
     """Адрес доставки не выбран или сохранённая сессия устарела."""
 
 
+class BrowserConnectionError(RuntimeError):
+    """Не удалось подключиться к браузеру по CDP."""
+
+
 def parse_price(value: object) -> float:
     """Преобразовать цену из строки/числа в float; нечисловое значение → 0.0."""
     if value is None:
@@ -140,7 +144,7 @@ def browser_context(
             try:
                 browser = playwright.chromium.connect_over_cdp(cdp_url)
             except Exception as exc:
-                raise RuntimeError(
+                raise BrowserConnectionError(
                     f"Не удалось подключиться к Chrome по CDP_URL={cdp_url!r}. "
                     "Проверьте, что Chrome запущен с --remote-debugging-port."
                 ) from exc

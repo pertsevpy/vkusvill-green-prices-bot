@@ -696,6 +696,19 @@ def test_check_once_logs_parse_error_and_does_not_save(monkeypatch, caplog):
     assert "Парсинг упал" in caplog.text
 
 
+def test_check_once_warns_on_browser_connection_error(monkeypatch, caplog):
+    def broken_fetch():
+        raise parser.BrowserConnectionError("Chrome недоступен")
+
+    monkeypatch.setattr(bot, "fetch_green_prices", broken_fetch)
+
+    with caplog.at_level("WARNING"):
+        bot.check_once()
+
+    assert "Chrome недоступен" in caplog.text
+    assert "Парсинг упал" not in caplog.text
+
+
 def test_check_once_debug_prints_parsed_data_without_sending(monkeypatch, capsys):
     items = [
         {"id": "1", "name": "Товар A", "url": "https://vkusvill.ru/goods/1/",
