@@ -81,6 +81,7 @@ def _resolve_user_agent() -> str:
 
 USER_AGENT = _resolve_user_agent()
 DEFAULT_TIMEOUT_MS = 20_000
+GREEN_WAIT_TIMEOUT_MS = 60_000
 MODAL_CONTAINER = "#js-modal-cart-prods-items"
 GREEN_TITLE = "Зелёные ценники"
 GREEN_SHOW_ALL = "#js-Delivery__Order-green-show-all"
@@ -257,7 +258,7 @@ def _wait_for_green_show_all(page: Page) -> Locator | None:
     """
     show_all = page.locator(GREEN_SHOW_ALL)
     empty = page.locator(GREEN_EMPTY)
-    deadline = time.monotonic() + DEFAULT_TIMEOUT_MS / 1000
+    deadline = time.monotonic() + GREEN_WAIT_TIMEOUT_MS / 1000
     while time.monotonic() < deadline:
         # Купон или онбординг могут появиться не сразу и перехватить прокрутку.
         close_popups(page)
@@ -516,8 +517,14 @@ def open_green_modal(page: Page) -> bool:
     Возвращает False, если зелёных ценников сейчас нет.
     """
     _goto(page, CART_URL)
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=DEFAULT_TIMEOUT_MS)
+    except PlaywrightTimeoutError:
+        pass
     close_popups(page)
     ensure_address(page)
+    # Небольшое ожидание, чтобы корзина и ленивая секция успели дорисоваться.
+    page.wait_for_timeout(1000)
 
     # Секция «Зелёные ценники» в корзине ленивая: карточки и кнопка
     # «Показать все» активируются после прокрутки (событие колеса мыши).
