@@ -21,7 +21,7 @@
 - **Задача:** поддерживать `fetch_green_prices()` в рабочем состоянии.
 - **Вход:** HTML-дампы модалки / главной / корзины.
 - **Выход:** `list[dict]` с полями
-  `id, name, url, price, old_price, unit, is_green, max_qty`.
+  `id, name, url, price, old_price, unit, rating, is_green, max_qty`.
 - **Критерии:**
   - `is_green == True` у всех элементов (карточки без маркера отбрасываются);
   - `url` абсолютный (`https://vkusvill.ru/goods/...`);
@@ -74,6 +74,18 @@
     (экранирование);
   - fixture-тест на `modal_green_prices.html`.
 
+### F. Menu Agent
+
+- **Файлы:** `src/menu.py`, `src/settings.py`, `src/runtime.py`,
+  `docs/ARCHITECTURE.md`, `docs/STATE.md`, `docs/OPERATIONS.md`.
+- **Задача:** команды и инлайн-меню Telegram, настройки, тихие часы и статус.
+- **Критерии:**
+  - доступ к меню только для chat_id из `TG_CHAT_ID`;
+  - тихие часы и пауза останавливают проверки (запросы к сайту);
+  - выключение уведомлений останавливает только сообщения;
+  - настройки хранятся в `data/settings.json`, файл не в git;
+  - ошибки меню не должны ронять основной цикл проверок.
+
 ## Общие правила для всех агентов
 
 1. **Не менять контракты** между модулями без обновления документации.
@@ -81,12 +93,14 @@
    `docs/SELECTORS.md`.
 3. **Состояние** — только через `state.py`; не писать в `last_items.json`
    напрямую.
-4. **HTML в Telegram** — только `html.escape`; никаких f-строк с сырыми
+4. **Настройки меню** — только через `settings.py`; не менять `.env`
+   из кода.
+5. **HTML в Telegram** — только `html.escape`; никаких f-строк с сырыми
    именами.
-5. **Пустой список** — не сохранять снимок (защита от шума).
-6. **Тесты** — при любом изменении `diff_items`/`parse_price`/`format_*`
+6. **Пустой список** — не сохранять снимок (защита от шума).
+7. **Тесты** — при любом изменении `diff_items`/`parse_price`/`format_*`
    добавить или обновить unit-тест.
-7. **Коммиты** — атомарные, Conventional Commits с зоной:
+8. **Коммиты** — атомарные, Conventional Commits с зоной:
    `feat(parser): ...`, `fix(state): ...`, `test: ...`, `docs: ...`.
    Зоны: `parser`, `state` (diff), `telegram`, `bot`, `config`, `scripts`,
    `tests`, `docs`, `build`.

@@ -108,6 +108,128 @@ def format_startup_message(address: str) -> str:
     return "\n".join(lines)
 
 
+def _telegram_api(
+    method: str, payload: dict | None = None, http_timeout: int = 30
+) -> dict | None:
+    """Вызвать метод Telegram Bot API и вернуть JSON-ответ."""
+    token = config.TG_TOKEN
+    if not token:
+        return None
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    try:
+        response = requests.post(url, json=payload or {}, timeout=http_timeout)
+    except requests.RequestException as exc:
+        logger.warning("Ошибка сети Telegram (%s): %s", method, exc)
+        return None
+    try:
+        return response.json()
+    except ValueError:
+        logger.error(
+            "Telegram вернул не-JSON (%s, HTTP %s)",
+            method,
+            getattr(response, "status_code", "?"),
+        )
+        return None
+
+
+def _log_api_error(method: str, data: dict) -> None:
+    logger.error(
+        "Telegram API %s: %s",
+        method,
+        data.get("description") or "неизвестная ошибка",
+    )
+
+
+def send_chat_message(
+    chat_id: str, text: str, reply_markup: dict | None = None
+) -> bool:
+    """Отправить сообщение одному чату (для меню и ответов на команды)."""
+    if not text:
+        return False
+    payload: dict = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
+    data = _telegram_api("sendMessage", payload)
+    if not data or not data.get("ok"):
+        if data:
+            _log_api_error("sendMessage", data)
+        return False
+    return True
+
+
+def edit_chat_message(
+    chat_id: str,
+    message_id: int,
+    text: str,
+    reply_markup: dict | None = None,
+) -> bool:
+    """Отредактировать сообщение меню."""
+    payload: dict = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
+    data = _telegram_api("editMessageText", payload)
+    if not data:
+        return False
+    if data.get("ok"):
+        return True
+    if "message is not modified" in str(data.get("description") or "").lower():
+        return True
+    _log_api_error("editMessageText", data)
+    return False
+
+
+def answer_callback(callback_query_id: str, text: str | None = None) -> bool:
+    """Ответить на нажатие инлайн-кнопки."""
+    payload: dict = {"callback_query_id": callback_query_id}
+    if text:
+        payload["text"] = text
+    data = _telegram_api("answerCallbackQuery", payload)
+    if not data or not data.get("ok"):
+        if data:
+            _log_api_error("answerCallbackQuery", data)
+        return False
+    return True
+
+
+def fetch_updates(offset: int | None = None, timeout: int = 20) -> list[dict] | None:
+    """Получить обновления Telegram (long polling)."""
+    payload: dict = {
+        "timeout": timeout,
+        "allowed_updates": ["message", "callback_query"],
+    }
+    if offset is not None:
+        payload["offset"] = offset
+    data = _telegram_api("getUpdates", payload, http_timeout=timeout + 10)
+    if not data:
+        return None
+    if not data.get("ok"):
+        _log_api_error("getUpdates", data)
+        return None
+    result = data.get("result")
+    return result if isinstance(result, list) else []
+
+
+def set_telegram_commands(commands: list[dict[str, str]]) -> bool:
+    """Зарегистрировать список команд в меню Telegram."""
+    data = _telegram_api("setMyCommands", {"commands": commands})
+    if not data or not data.get("ok"):
+        if data:
+            _log_api_error("setMyCommands", data)
+        return False
+    return True
+
+
 def _post_message(
     url: str, payload: dict, chat_id: str
 ) -> requests.Response | None:

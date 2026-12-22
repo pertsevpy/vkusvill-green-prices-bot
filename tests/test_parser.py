@@ -4,17 +4,34 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
 
-from src import bot, config, parser, telegram
+from src import bot, config, menu, parser, runtime, settings, telegram
 from src.parser import parse_green_prices, parse_green_slider, parse_price
 from src.state import diff_items, load_last, save_last
 from src.telegram import format_new_items, format_startup_message, format_updates
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_menu_settings(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setattr(config, "ADDRESS_ENV", "Тестоград, улица Примерная, 1")
+    monkeypatch.setattr(config, "ADDRESS", "Тестоград, улица Примерная, 1")
+    monkeypatch.setattr(config, "TG_TOKEN", "")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "")
+    monkeypatch.setattr(parser, "_last_address", "")
+    runtime.reset()
+    menu.reset_state()
+    yield
+    runtime.reset()
+    menu.reset_state()
 
 
 # ---------------------------------------------------------------------------
@@ -138,6 +155,82 @@ def test_load_fixture_snapshot():
     data = load_last(FIXTURES_DIR / "last_items.json")
     assert set(data) == {"79018", "79019"}
     assert data["79018"]["price"] == 175
+
+
+# ---------------------------------------------------------------------------
+# settings.py
+# ---------------------------------------------------------------------------
+
+
+def test_settings_defaults_and_merge(tmp_path):
+    path = tmp_path / "settings.json"
+    assert settings.load_settings(path) == settings.DEFAULT_SETTINGS
+
+    settings.save_settings(
+        {
+            "address": "Тестоград, улица Примерная, 1",
+            "notifications": {"enabled": False, "new_items": False},
+        },
+        path,
+    )
+    loaded = settings.load_settings(path)
+
+    assert loaded["address"] == "Тестоград, улица Примерная, 1"
+    assert settings.notifications_enabled(loaded) is False
+    assert settings.notify_new_items(loaded) is False
+    assert settings.notify_price_drops(loaded) is True
+    assert loaded["quiet_hours"]["enabled"] is False
+    assert loaded["quiet_hours"]["start"] == "22:00"
+    assert loaded["quiet_hours"]["end"] == "08:00"
+
+
+def test_quiet_hours_cross_midnight():
+    data = {
+        "quiet_hours": {
+            "enabled": True,
+            "start": "22:00",
+            "end": "08:00",
+        }
+    }
+
+    assert settings.is_quiet_now(data, datetime(2026, 12, 22, 21, 59)) is False
+    assert settings.is_quiet_now(data, datetime(2026, 12, 22, 22, 0)) is True
+    assert settings.is_quiet_now(data, datetime(2026, 12, 23, 2, 0)) is True
+    assert settings.is_quiet_now(data, datetime(2026, 12, 23, 7, 59)) is True
+    assert settings.is_quiet_now(data, datetime(2026, 12, 23, 8, 0)) is False
+    assert (
+        settings.seconds_until_quiet_end(
+            data, datetime(2026, 12, 22, 23, 0)
+        )
+        == 9 * 3600
+    )
+    assert (
+        settings.seconds_until_quiet_end(
+            data, datetime(2026, 12, 23, 2, 0)
+        )
+        == 6 * 3600
+    )
+
+
+def test_quiet_hours_empty_window_is_disabled():
+    data = {
+        "quiet_hours": {
+            "enabled": True,
+            "start": "22:00",
+            "end": "22:00",
+        }
+    }
+    assert settings.quiet_hours_window(data) is None
+    assert settings.is_quiet_now(data, datetime(2026, 12, 22, 23, 0)) is False
+
+
+def test_pause_helpers():
+    now_ts = 1_000_000.0
+    data = {"pause_until": now_ts + 3600}
+    assert settings.is_paused(data, now_ts) is True
+    assert settings.seconds_until_pause_end(data, now_ts) == 3600
+    assert settings.is_paused(data, now_ts + 7200) is False
+    assert settings.is_paused({"pause_until": None}, now_ts) is False
 
 
 # ---------------------------------------------------------------------------
@@ -440,6 +533,287 @@ def test_send_telegram_dry_run_does_not_call_api(monkeypatch, caplog):
         assert telegram.send_telegram("<b>demo</b>") is True
     assert "Отладка" in caplog.text
     assert "<b>demo</b>" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# telegram.py: API меню
+# ---------------------------------------------------------------------------
+
+
+class _JsonResponse:
+    def __init__(self, data):
+        self._data = data
+        self.ok = True
+        self.status_code = 200
+        self.text = ""
+
+    def json(self):
+        return self._data
+
+
+def test_send_chat_message_payload(monkeypatch):
+    calls = []
+
+    def fake_post(url, json, timeout):
+        calls.append((url, json, timeout))
+        return _JsonResponse({"ok": True})
+
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(telegram.requests, "post", fake_post)
+
+    assert telegram.send_chat_message(
+        "42", "<b>hi</b>", {"inline_keyboard": []}
+    ) is True
+
+    url, payload, _timeout = calls[0]
+    assert url.endswith("/sendMessage")
+    assert payload["chat_id"] == "42"
+    assert payload["parse_mode"] == "HTML"
+    assert payload["reply_markup"] == {"inline_keyboard": []}
+
+
+def test_edit_chat_message_ignores_not_modified(monkeypatch):
+    def fake_post(url, json, timeout):
+        return _JsonResponse(
+            {"ok": False, "description": "Bad Request: message is not modified"}
+        )
+
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(telegram.requests, "post", fake_post)
+
+    assert telegram.edit_chat_message("42", 10, "same") is True
+
+
+def test_fetch_updates_payload(monkeypatch):
+    calls = []
+
+    def fake_post(url, json, timeout):
+        calls.append((url, json, timeout))
+        return _JsonResponse({"ok": True, "result": [{"update_id": 7}]})
+
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(telegram.requests, "post", fake_post)
+
+    assert telegram.fetch_updates(offset=5, timeout=20) == [{"update_id": 7}]
+    _url, payload, _timeout = calls[0]
+    assert payload["offset"] == 5
+    assert payload["timeout"] == 20
+    assert set(payload["allowed_updates"]) == {"message", "callback_query"}
+
+
+def test_set_telegram_commands_payload(monkeypatch):
+    calls = []
+
+    def fake_post(url, json, timeout):
+        calls.append(json)
+        return _JsonResponse({"ok": True})
+
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(telegram.requests, "post", fake_post)
+
+    commands = [{"command": "menu", "description": "Открыть меню"}]
+    assert telegram.set_telegram_commands(commands) is True
+    assert calls[0]["commands"] == commands
+
+
+# ---------------------------------------------------------------------------
+# menu.py
+# ---------------------------------------------------------------------------
+
+
+def _callback_update(data, chat_id=42, message_id=10, callback_id="cb1"):
+    return {
+        "update_id": 1,
+        "callback_query": {
+            "id": callback_id,
+            "from": {"id": chat_id},
+            "message": {
+                "message_id": message_id,
+                "chat": {"id": chat_id},
+            },
+            "data": data,
+        },
+    }
+
+
+def _message_update(text, chat_id=42, chat_type="private"):
+    return {
+        "update_id": 2,
+        "message": {
+            "chat": {"id": chat_id, "type": chat_type},
+            "text": text,
+        },
+    }
+
+
+@pytest.fixture
+def menu_capture(monkeypatch):
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    sends = []
+    edits = []
+    answers = []
+
+    def fake_send(chat_id, text, reply_markup=None):
+        sends.append((str(chat_id), text, reply_markup))
+        return True
+
+    def fake_edit(chat_id, message_id, text, reply_markup=None):
+        edits.append((str(chat_id), message_id, text, reply_markup))
+        return True
+
+    def fake_answer(callback_id, text=None):
+        answers.append((callback_id, text))
+        return True
+
+    monkeypatch.setattr(telegram, "send_chat_message", fake_send)
+    monkeypatch.setattr(telegram, "edit_chat_message", fake_edit)
+    monkeypatch.setattr(telegram, "answer_callback", fake_answer)
+    return sends, edits, answers
+
+
+def test_menu_main_buttons(menu_capture):
+    _sends, edits, answers = menu_capture
+    menu.handle_update(_callback_update("menu:main"))
+
+    assert len(edits) == 1
+    text, keyboard = edits[0][2], edits[0][3]
+    assert "Зелёные ценники" in text
+    labels = [
+        button["text"]
+        for row in keyboard["inline_keyboard"]
+        for button in row
+    ]
+    assert any("Статус" in label for label in labels)
+    assert any("Адрес" in label for label in labels)
+    assert any("Уведомления" in label for label in labels)
+    assert any("Помощь" in label for label in labels)
+    assert answers and answers[0][0] == "cb1"
+
+
+def test_menu_status_shows_runtime(menu_capture, monkeypatch):
+    _sends, edits, _answers = menu_capture
+    monkeypatch.setattr(parser, "_last_address", "Тестоград, улица Примерная, 1")
+    runtime.update(
+        last_check_at=1_700_000_000.0,
+        last_check_ok=True,
+        items_count=5,
+        new_count=1,
+        drop_count=2,
+    )
+
+    menu.handle_update(_callback_update("menu:status"))
+
+    text = edits[-1][2]
+    assert "Статус" in text
+    assert "успешно" in text
+    assert "Товаров: 5" in text
+    assert "Новых: 1" in text
+    assert "снижений: 2" in text
+    assert "Тестоград" in text
+
+
+def test_menu_notifications_toggles_and_pause(menu_capture):
+    _sends, _edits, _answers = menu_capture
+
+    menu.handle_update(_callback_update("notify:toggle"))
+    assert settings.notifications_enabled(settings.load_settings()) is False
+
+    menu.handle_update(_callback_update("notify:new"))
+    assert settings.notify_new_items(settings.load_settings()) is False
+
+    menu.handle_update(_callback_update("notify:drops"))
+    assert settings.notify_price_drops(settings.load_settings()) is False
+
+    menu.handle_update(_callback_update("notify:pause:1"))
+    assert settings.is_paused(settings.load_settings()) is True
+
+    menu.handle_update(_callback_update("notify:pause:0"))
+    assert settings.is_paused(settings.load_settings()) is False
+
+
+def test_menu_quiet_hours_settings(menu_capture):
+    _sends, edits, _answers = menu_capture
+
+    menu.handle_update(_callback_update("quiet:toggle"))
+    assert settings.load_settings()["quiet_hours"]["enabled"] is True
+
+    menu.handle_update(_callback_update("q:s:23"))
+    menu.handle_update(_callback_update("q:e:07"))
+
+    data = settings.load_settings()
+    assert data["quiet_hours"]["start"] == "23:00"
+    assert data["quiet_hours"]["end"] == "07:00"
+    assert "23:00–07:00" in edits[-1][2]
+
+
+def test_menu_quiet_hour_picker_has_hours(menu_capture):
+    _sends, edits, _answers = menu_capture
+
+    menu.handle_update(_callback_update("quiet:start"))
+
+    keyboard = edits[-1][3]
+    labels = [
+        button["text"]
+        for row in keyboard["inline_keyboard"]
+        for button in row
+    ]
+    assert "00" in labels
+    assert "23" in labels
+
+
+def test_menu_address_change_via_message(menu_capture):
+    _sends, edits, _answers = menu_capture
+
+    menu.handle_update(_callback_update("address:edit"))
+    assert "Отправьте адрес" in edits[-1][2]
+
+    menu.handle_update(_message_update("Тестоград, улица Новая, 2"))
+
+    data = settings.load_settings()
+    assert data["address"] == "Тестоград, улица Новая, 2"
+    assert config.ADDRESS == "Тестоград, улица Новая, 2"
+    assert "✅ Адрес сохранён" in edits[-1][2]
+    assert menu._get_pending(42) is None
+
+
+def test_menu_address_reset_uses_env(menu_capture, monkeypatch):
+    _sends, edits, _answers = menu_capture
+    monkeypatch.setattr(config, "ADDRESS", "Тестоград, улица Новая, 2")
+    settings.save_settings({"address": "Тестоград, улица Новая, 2"})
+
+    menu.handle_update(_callback_update("address:reset"))
+
+    assert settings.get_address_override(settings.load_settings()) == ""
+    assert config.ADDRESS == config.ADDRESS_ENV
+    assert "Используется адрес из .env" in edits[-1][2]
+
+
+def test_menu_requires_authorized_chat(menu_capture):
+    sends, edits, answers = menu_capture
+
+    menu.handle_update(_callback_update("menu:main", chat_id=99))
+    assert edits == []
+    assert answers == [("cb1", "Нет доступа")]
+
+    menu.handle_update(_message_update("/menu", chat_id=99))
+    assert sends == []
+
+
+def test_menu_commands_and_plain_text(menu_capture):
+    sends, _edits, _answers = menu_capture
+
+    menu.handle_update(_message_update("/menu"))
+    assert "Зелёные ценники" in sends[-1][1]
+
+    menu.handle_update(_message_update("/help"))
+    assert "Помощь" in sends[-1][1]
+
+    menu.handle_update(_message_update("просто текст"))
+    assert "Выберите раздел" in sends[-1][1]
+
+    count = len(sends)
+    menu.handle_update(_message_update("текст в группе", chat_type="group"))
+    assert len(sends) == count
 
 
 # ---------------------------------------------------------------------------
@@ -1021,6 +1395,121 @@ def test_check_once_sends_and_saves(monkeypatch):
 
     assert sent == ["message"]
     assert saved == [items]
+
+
+def test_skip_check_recognizes_pause_and_quiet():
+    now = datetime.now()
+    reason, remaining = bot._skip_check(
+        {"pause_until": now.timestamp() + 3600}
+    )
+    assert reason == "пауза"
+    assert 0 < remaining <= 3600
+
+    start = (now - timedelta(hours=1)).strftime("%H:%M")
+    end = (now + timedelta(hours=1)).strftime("%H:%M")
+    reason, remaining = bot._skip_check(
+        {"quiet_hours": {"enabled": True, "start": start, "end": end}}
+    )
+    assert reason == "тихие часы"
+    assert remaining > 0
+
+    assert bot._skip_check({}) == (None, 0.0)
+
+
+def test_main_skips_check_during_quiet_hours(monkeypatch):
+    instances = []
+
+    class FakeEvent:
+        def __init__(self):
+            self.waits = []
+            self._set = False
+            instances.append(self)
+
+        def is_set(self):
+            return self._set
+
+        def set(self):
+            self._set = True
+
+        def wait(self, timeout=None):
+            self.waits.append(timeout)
+            self._set = True
+            return True
+
+    checks = []
+    monkeypatch.setattr(bot, "check_once", lambda: checks.append(1))
+    monkeypatch.setattr(bot.threading, "Event", FakeEvent)
+    monkeypatch.setattr(bot.signal, "signal", lambda *args, **kwargs: None)
+    monkeypatch.setattr(config, "CDP_URL", "http://127.0.0.1:9222")
+    monkeypatch.setattr(config, "TG_TOKEN", "")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "")
+    monkeypatch.setattr(config, "INTERVAL_SEC", 3600)
+    monkeypatch.setattr(bot.settings, "is_quiet_now", lambda data: True)
+    monkeypatch.setattr(
+        bot.settings, "seconds_until_quiet_end", lambda data: 600.0
+    )
+
+    bot.main([])
+
+    assert checks == []
+    assert instances[0].waits == [600.0]
+
+
+def test_check_once_respects_disabled_notifications(monkeypatch):
+    items = [
+        {"id": "1", "name": "A", "url": "u", "price": "50", "unit": "шт"},
+        {"id": "2", "name": "B", "url": "u", "price": "60", "unit": "шт"},
+        {"id": "3", "name": "C", "url": "u", "price": "70", "unit": "шт"},
+    ]
+    saved = []
+    sent = []
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    monkeypatch.setattr(config, "MIN_ITEMS", 3)
+    monkeypatch.setattr(bot, "fetch_green_prices", lambda: items)
+    monkeypatch.setattr(bot, "load_last", lambda: {})
+    monkeypatch.setattr(bot, "diff_items", lambda current, previous: (current, []))
+    monkeypatch.setattr(bot, "save_last", lambda value: saved.append(value))
+    monkeypatch.setattr(bot, "send_telegram", lambda text: sent.append(text) or True)
+    settings.save_settings({"notifications": {"enabled": False}})
+
+    bot.check_once()
+
+    assert sent == []
+    assert saved == [items]
+    status = runtime.snapshot()
+    assert status["last_check_ok"] is True
+    assert status["items_count"] == 3
+
+
+def test_check_once_filters_notification_types(monkeypatch):
+    items = [
+        {"id": "1", "name": "A", "url": "u", "price": "150", "unit": "шт"},
+        {"id": "2", "name": "B", "url": "u", "price": "60", "unit": "шт"},
+        {"id": "3", "name": "C", "url": "u", "price": "70", "unit": "шт"},
+    ]
+    previous = {"1": {"id": "1", "price": 200}}
+    saved = []
+    sent = []
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    monkeypatch.setattr(config, "MIN_ITEMS", 3)
+    monkeypatch.setattr(bot, "fetch_green_prices", lambda: items)
+    monkeypatch.setattr(bot, "load_last", lambda: previous)
+    monkeypatch.setattr(bot, "save_last", lambda value: saved.append(value))
+    monkeypatch.setattr(bot, "send_telegram", lambda text: sent.append(text) or True)
+    settings.save_settings(
+        {"notifications": {"new_items": False, "price_drops": True}}
+    )
+
+    bot.check_once()
+
+    assert saved == [items]
+    assert len(sent) == 1
+    assert "Цена снизилась" in sent[0]
+    assert "Новые зелёные ценники" not in sent[0]
 
 
 def test_check_once_logs_parse_error_and_does_not_save(monkeypatch, caplog):

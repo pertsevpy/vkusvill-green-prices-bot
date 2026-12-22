@@ -63,7 +63,8 @@ TG_CHAT_ID = _env_str("TG_CHAT_ID")
 CDP_URL = _env_str("CDP_URL")
 DRY_RUN = _env_bool("DRY_RUN", False)
 STEALTH = _env_bool("STEALTH", False)
-ADDRESS = _env_str("ADDRESS", "Москва")
+ADDRESS_ENV = _env_str("ADDRESS", "Москва")
+ADDRESS = ADDRESS_ENV
 ADDRESS_FLAT = _env_str("ADDRESS_FLAT")
 ADDRESS_ENTRANCE = _env_str("ADDRESS_ENTRANCE")
 ADDRESS_FLOOR = _env_str("ADDRESS_FLOOR")
@@ -76,6 +77,7 @@ MIN_DROP_PCT = _env_float("MIN_DROP_PCT", 0.0)
 
 STATE_FILE = _env_path("STATE_FILE", BASE_DIR / "state.json")
 ITEMS_FILE = _env_path("ITEMS_FILE", BASE_DIR / "data" / "last_items.json")
+SETTINGS_FILE = _env_path("SETTINGS_FILE", BASE_DIR / "data" / "settings.json")
 
 
 def tg_chat_ids() -> list[str]:

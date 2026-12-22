@@ -6,13 +6,42 @@
 |---|---|---|---|
 | `state.json` | Playwright storage_state | сессия + адрес доставки | `STATE_FILE` |
 | `data/last_items.json` | JSON dict `id -> item` | последний снимок зелёных | `ITEMS_FILE` |
+| `data/settings.json` | JSON dict | настройки меню: адрес, уведомления, пауза, тихие часы | `SETTINGS_FILE` |
 
-Оба файла не попадают в git. `state.json` создаётся через
+Все три файла не попадают в git. `state.json` создаётся через
 `scripts/init_state.py` (адрес из `ADDRESS`, по умолчанию «Москва»,
 делается текущим), снимок — ботом.
 
 В CDP-режиме (`CDP_URL`) `state.json` не используется: сессия и адрес
 доставки живут в профиле обычного Chrome, к которому подключается бот.
+
+## Схема `data/settings.json`
+
+```json
+{
+  "address": "",
+  "notifications": {
+    "enabled": true,
+    "new_items": true,
+    "price_drops": true
+  },
+  "pause_until": null,
+  "quiet_hours": {
+    "enabled": false,
+    "start": "22:00",
+    "end": "08:00"
+  }
+}
+```
+
+- `address` — переопределение адреса из меню; пустая строка означает
+  использовать `ADDRESS` из `.env`.
+- `pause_until` — Unix-время окончания паузы проверок или `null`.
+- `quiet_hours` — окно, когда проверки не выполняются; может переходить
+  через полночь. При `start == end` окно не действует.
+- Выключение уведомлений не останавливает проверки; пауза и тихие часы
+  останавливают сами проверки.
+- Настройки общие для всех chat_id из `TG_CHAT_ID`.
 
 ## Схема `data/last_items.json`
 

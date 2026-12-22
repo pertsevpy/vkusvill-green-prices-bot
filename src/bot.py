@@ -6,8 +6,9 @@ import argparse
 import logging
 import signal
 import threading
+import time
 
-from src import config
+from src import config, menu, runtime, settings
 from src.parser import BrowserConnectionError, fetch_green_prices, get_last_address
 from src.state import diff_items, load_last, save_last
 from src.telegram import format_startup_message, format_updates, send_telegram
@@ -87,6 +88,17 @@ def _print_debug(
     print()
 
 
+def _skip_check(settings_data: dict) -> tuple[str | None, float]:
+    """Причина пропуска проверки и время до её окончания."""
+    if settings.is_paused(settings_data):
+        remaining = settings.seconds_until_pause_end(settings_data)
+        return "пауза", remaining or 0.0
+    if settings.is_quiet_now(settings_data):
+        remaining = settings.seconds_until_quiet_end(settings_data)
+        return "тихие часы", remaining or 0.0
+    return None, 0.0
+
+
 def check_once() -> None:
     """Один цикл: получить товары, сравнить со снимком, уведомить, сохранить."""
     logger.info("=== Проверка ===")
@@ -95,14 +107,38 @@ def check_once() -> None:
     except BrowserConnectionError as exc:
         # Chrome не запущен / CDP недоступен — краткое предупреждение без traceback.
         logger.warning("%s", exc)
+        runtime.update(
+            last_check_at=time.time(),
+            last_check_ok=False,
+            last_error=str(exc)[:300],
+            items_count=0,
+            new_count=0,
+            drop_count=0,
+        )
         return
-    except Exception:
+    except Exception as exc:
         # Сюда попадают сетевые ошибки, таймауты Playwright, протухшая сессия.
         logger.exception("Парсинг упал")
+        runtime.update(
+            last_check_at=time.time(),
+            last_check_ok=False,
+            last_error=f"Ошибка парсинга: {type(exc).__name__}",
+            items_count=0,
+            new_count=0,
+            drop_count=0,
+        )
         return
 
     if not items:
         logger.warning("Список зелёных ценников пуст — снимок не обновлён")
+        runtime.update(
+            last_check_at=time.time(),
+            last_check_ok=False,
+            last_error="Список зелёных ценников пуст",
+            items_count=0,
+            new_count=0,
+            drop_count=0,
+        )
         return
     if len(items) < config.MIN_ITEMS:
         logger.warning(
@@ -110,20 +146,51 @@ def check_once() -> None:
             len(items),
             config.MIN_ITEMS,
         )
+        runtime.update(
+            last_check_at=time.time(),
+            last_check_ok=False,
+            last_error=f"Товаров {len(items)} < MIN_ITEMS={config.MIN_ITEMS}",
+            items_count=len(items),
+            new_count=0,
+            drop_count=0,
+        )
         return
 
     previous = load_last()
     new_items, price_drops = diff_items(items, previous)
     logger.info("Новых: %d, снижений: %d", len(new_items), len(price_drops))
 
+    settings_data = settings.load_settings()
     if config.debug_mode():
         _print_debug(items, new_items, price_drops)
-    elif new_items or price_drops:
-        message = format_updates(new_items, price_drops)
-        if not send_telegram(message):
-            logger.error("Не удалось отправить сообщение в Telegram")
+    else:
+        enabled = settings.notifications_enabled(settings_data)
+        send_new = (
+            new_items if settings.notify_new_items(settings_data) else []
+        )
+        send_drops = (
+            price_drops if settings.notify_price_drops(settings_data) else []
+        )
+        if not enabled:
+            logger.debug("Уведомления выключены — сообщение не отправлено")
+        elif send_new or send_drops:
+            message = format_updates(send_new, send_drops)
+            if not send_telegram(message):
+                logger.error("Не удалось отправить сообщение в Telegram")
+        else:
+            logger.debug(
+                "Все типы уведомлений выключены — сообщение не отправлено"
+            )
 
     save_last(items)
+    runtime.update(
+        last_check_at=time.time(),
+        last_check_ok=True,
+        last_error=None,
+        items_count=len(items),
+        new_count=len(new_items),
+        drop_count=len(price_drops),
+    )
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -153,6 +220,12 @@ def main(argv: list[str] | None = None) -> None:
         )
         raise SystemExit(1)
 
+    saved_settings = settings.load_settings()
+    address_override = settings.get_address_override(saved_settings)
+    if address_override:
+        config.ADDRESS = address_override
+        logger.info("Применён адрес из настроек меню")
+
     stop_event = threading.Event()
 
     def _handle_signal(signum: int, _frame: object) -> None:
@@ -175,18 +248,48 @@ def main(argv: list[str] | None = None) -> None:
         config.CDP_URL or "нет",
     )
 
+    if config.telegram_configured() and not config.debug_mode():
+        try:
+            menu.start_polling(stop_event)
+        except Exception:
+            logger.exception("Не удалось запустить меню Telegram")
+
     startup_notified = False
     while not stop_event.is_set():
-        try:
-            check_once()
-            if not startup_notified:
-                address = get_last_address()
-                if address:
-                    send_telegram(format_startup_message(address))
-                    startup_notified = True
-        except Exception:
-            logger.exception("Непредвиденная ошибка в цикле проверки")
-        stop_event.wait(config.INTERVAL_SEC)
+        settings_data = settings.load_settings()
+        wait_seconds = float(config.INTERVAL_SEC)
+        skip_reason, remaining = _skip_check(settings_data)
+        if skip_reason and remaining:
+            wait_seconds = min(wait_seconds, max(remaining, 1.0))
+
+        if skip_reason:
+            logger.info("Проверка пропущена: %s", skip_reason)
+            runtime.update(
+                next_check_at=None,
+                last_skip_reason=skip_reason,
+                last_skip_at=time.time(),
+            )
+        else:
+            runtime.update(last_skip_reason=None)
+            try:
+                check_once()
+                if not startup_notified:
+                    address = get_last_address()
+                    if address:
+                        if settings.notifications_enabled(settings_data):
+                            send_telegram(format_startup_message(address))
+                        startup_notified = True
+            except Exception as exc:
+                logger.exception("Непредвиденная ошибка в цикле проверки")
+                runtime.update(
+                    last_check_at=time.time(),
+                    last_check_ok=False,
+                    last_error=f"Ошибка цикла: {type(exc).__name__}",
+                )
+            runtime.update(
+                next_check_at=time.time() + wait_seconds,
+            )
+        stop_event.wait(wait_seconds)
 
     logger.info("Бот остановлен")
 
