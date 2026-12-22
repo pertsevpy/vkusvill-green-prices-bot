@@ -87,6 +87,8 @@ GREEN_TITLE = "Зелёные ценники"
 GREEN_SHOW_ALL = "#js-Delivery__Order-green-show-all"
 GREEN_EMPTY = "#js-Delivery__Order-green-state-empty"
 GREEN_NOT_EMPTY = "#js-Delivery__Order-green-state-not-empty"
+GREEN_CARDS = ".js-order-form-green-labels .ProductCard[data-id]"
+GREEN_LAZY = ".js-section-block-lazy[data-code=\"cart_green_labels\"]"
 
 POPUP_SELECTORS = (
     ".js-cookie-warning-close",
@@ -252,42 +254,90 @@ def close_popups(page: Page) -> None:
         _click_first_visible(page, selector)
 
 
-def _wait_for_green_show_all(page: Page) -> Locator | None:
-    """Дождаться активной кнопки «Показать все».
+def _green_section_state(page: Page) -> dict:
+    """Снимок состояния ленивой секции «Зелёные ценники» на странице корзины."""
+    return page.evaluate(
+        """() => {
+            const q = (s) => document.querySelector(s);
+            const empty = q('#js-Delivery__Order-green-state-empty');
+            const notEmpty = q('#js-Delivery__Order-green-state-not-empty');
+            const showAll = q('#js-Delivery__Order-green-show-all');
+            return {
+                empty: !!empty && !empty.classList.contains('hidden'),
+                notEmpty: !!notEmpty && !notEmpty.classList.contains('hidden'),
+                showAll: !!showAll && !showAll.classList.contains('_hidden'),
+                showAllExists: !!showAll,
+                cards: document.querySelectorAll(
+                    '.js-order-form-green-labels .ProductCard[data-id]'
+                ).length,
+            };
+        }"""
+    )
 
-    Возвращает None, если зелёных ценников сейчас нет.
+
+def _trigger_green_lazy_load(page: Page) -> bool:
+    """Запустить штатный загрузчик секции «Зелёные ценники» без прокрутки.
+
+    Сайт грузит эту секцию функцией initLazyGreenLabelsSlider, которой нужен
+    jQuery-объект ленивого блока. Вызываем её напрямую; если функции нет,
+    возвращаем False — тогда caller прокрутит страницу как раньше.
     """
-    show_all = page.locator(GREEN_SHOW_ALL)
-    empty = page.locator(GREEN_EMPTY)
-    not_empty = page.locator(GREEN_NOT_EMPTY)
-    deadline = time.monotonic() + GREEN_WAIT_TIMEOUT_MS / 1000
-    scrolls = 0
-    while time.monotonic() < deadline:
-        # Купон или онбординг могут появиться не сразу и перехватить прокрутку.
-        close_popups(page)
-        # Сначала прокручиваем: ленивая секция загружается именно после скролла.
-        page.mouse.move(600, 400)
-        page.mouse.wheel(0, 400)
-        page.wait_for_timeout(1000)
-        scrolls += 1
-
-        if show_all.count() > 0:
-            classes = show_all.get_attribute("class") or ""
-            if "_hidden" not in classes and show_all.is_visible():
-                return show_all
-
-        # «Пусто» считаем достоверным только после нескольких прокруток
-        # и когда «не-пустой» блок точно не показан.
-        if scrolls >= 2:
-            empty_visible = empty.count() > 0 and empty.first.is_visible()
-            not_empty_visible = (
-                not_empty.count() > 0 and not_empty.first.is_visible()
+    try:
+        return bool(
+            page.evaluate(
+                """(lazySelector) => {
+                    const jq = window.jQuery;
+                    if (!jq) return false;
+                    const el = jq(lazySelector);
+                    if (!el.length) return false;
+                    if (typeof window.initLazyGreenLabelsSlider !== 'function') return false;
+                    window.initLazyGreenLabelsSlider(el);
+                    return true;
+                }""",
+                GREEN_LAZY,
             )
-            if empty_visible and not not_empty_visible:
-                return None
+        )
+    except Exception:
+        logger.debug(
+            "Не удалось напрямую запустить загрузчик зелёной секции", exc_info=True
+        )
+        return False
+
+
+def _wait_for_green_section(page: Page) -> str:
+    """Дождаться, пока сайт определит состояние зелёных ценников.
+
+    Возвращает:
+      "empty"  — зелёных ценников сейчас нет;
+      "modal"  — активна кнопка «Показать все», нужна модалка;
+      "slider" — товаров мало (<=4), кнопки нет, всё уже в слайдере.
+    """
+    deadline = time.monotonic() + GREEN_WAIT_TIMEOUT_MS / 1000
+    triggered = False
+    while True:
+        # Купон или онбординг могут появиться не сразу и перехватить событие.
+        close_popups(page)
+        state = _green_section_state(page)
+
+        if state["empty"] and not state["notEmpty"]:
+            return "empty"
+        if state["showAll"]:
+            return "modal"
+        if state["notEmpty"] and not state["showAllExists"] and state["cards"] > 0:
+            return "slider"
+
+        if time.monotonic() >= deadline:
+            break
+
+        if not triggered:
+            triggered = _trigger_green_lazy_load(page)
+        if not triggered:
+            page.mouse.move(600, 400)
+            page.mouse.wheel(0, 400)
+        page.wait_for_timeout(1000)
 
     raise RuntimeError(
-        "В корзине не найдена активная кнопка «Показать все». "
+        "Не удалось определить состояние зелёных ценников в корзине. "
         "Проверьте, что корзина не пуста и селекторы актуальны."
     )
 
@@ -525,10 +575,11 @@ def add_first_piece_product(page: Page) -> bool:
     return True
 
 
-def open_green_modal(page: Page) -> bool:
-    """Перейти в корзину и открыть модалку «Зелёные ценники» → «Показать все».
+def open_green_modal(page: Page) -> str:
+    """Перейти в корзину и определить состояние зелёных ценников.
 
-    Возвращает False, если зелёных ценников сейчас нет.
+    Возвращает "empty" (ценников нет), "slider" (товаров <= 4, всё уже
+    в слайдере, кнопки «Показать все» нет) или "modal" (модалка открыта).
     """
     _goto(page, CART_URL)
     try:
@@ -541,14 +592,17 @@ def open_green_modal(page: Page) -> bool:
     page.wait_for_timeout(1000)
 
     # Секция «Зелёные ценники» в корзине ленивая: карточки и кнопка
-    # «Показать все» активируются после прокрутки (событие колеса мыши).
-    show_all = _wait_for_green_show_all(page)
-    if show_all is None:
+    # «Показать все» появляются только после её инициализации.
+    status = _wait_for_green_section(page)
+    if status == "empty":
         logger.info("Зелёных ценников сейчас нет")
-        return False
+        return "empty"
+    if status == "slider":
+        logger.info("Зелёных ценников <= 4 — читаем их из слайдера корзины")
+        return "slider"
 
     try:
-        show_all.click()
+        page.locator(GREEN_SHOW_ALL).click()
     except PlaywrightTimeoutError as exc:
         raise RuntimeError(
             "Не удалось нажать кнопку «Показать все» — возможно, её перекрывает попап."
@@ -581,7 +635,7 @@ def open_green_modal(page: Page) -> bool:
         raise RuntimeError("В модалке «Зелёные ценники» не появились товары") from exc
 
     logger.info("Модалка открыта: %s", title)
-    return True
+    return "modal"
 
 
 def _green_marker(card: Locator) -> Locator | None:
@@ -602,13 +656,13 @@ def _extract_unit(card: Locator) -> str:
     return match.group(1) if match else ""
 
 
-def _parse_card(card: Locator) -> dict | None:
+def _parse_card(card: Locator, *, require_green: bool = True) -> dict | None:
     item_id = (card.get_attribute("data-id") or "").strip()
     if not item_id:
         return None
 
     marker = _green_marker(card)
-    if marker is None:
+    if marker is None and require_green:
         return None
 
     price = _normalize_price_text(
@@ -640,7 +694,9 @@ def _parse_card(card: Locator) -> dict | None:
         _text_content(card.locator(".js-datalayer-catalog-list-price-old"))
     )
 
-    max_qty = (marker.get_attribute("data-max") or "").strip()
+    max_qty = ""
+    if marker is not None:
+        max_qty = (marker.get_attribute("data-max") or "").strip()
     if not max_qty:
         add_button = card.locator("button.js-delivery__basket--add[data-max]").first
         if add_button.count() > 0:
@@ -677,6 +733,26 @@ def parse_green_prices(page: Page) -> list[dict]:
     return items
 
 
+def parse_green_slider(page: Page) -> list[dict]:
+    """Распарсить карточки зелёных ценников прямо из слайдера корзины.
+
+    Так бывает, когда сайт показывает <= 4 товаров и удаляет кнопку
+    «Показать все»: модалка не нужна, товары уже на странице.
+    """
+    cards = page.locator(GREEN_CARDS)
+    items: list[dict] = []
+    seen_ids: set[str] = set()
+    for index in range(cards.count()):
+        item = _parse_card(cards.nth(index), require_green=False)
+        if item is None or item["id"] in seen_ids:
+            continue
+        seen_ids.add(item["id"])
+        items.append(item)
+
+    logger.info("Найдено зелёных товаров в слайдере: %d", len(items))
+    return items
+
+
 def fetch_green_prices() -> list[dict]:
     """Полный цикл: сессия → адрес → корзина → модалка → список товаров."""
     if not config.CDP_URL and not config.STATE_FILE.exists():
@@ -694,6 +770,9 @@ def fetch_green_prices() -> list[dict]:
         if cart_is_empty(page):
             add_first_piece_product(page)
 
-        if not open_green_modal(page):
+        status = open_green_modal(page)
+        if status == "empty":
             return []
+        if status == "slider":
+            return parse_green_slider(page)
         return parse_green_prices(page)

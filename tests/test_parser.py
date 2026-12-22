@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from src import bot, config, parser, telegram
-from src.parser import parse_green_prices, parse_price
+from src.parser import parse_green_prices, parse_green_slider, parse_price
 from src.state import diff_items, load_last, save_last
 from src.telegram import format_new_items, format_startup_message, format_updates
 
@@ -570,12 +570,12 @@ def test_open_green_modal_checks_title_and_clicks_show_all(page, monkeypatch):
     monkeypatch.setattr(parser, "close_popups", lambda target_page: None)
     monkeypatch.setattr(parser, "ensure_address", lambda target_page: None)
 
-    parser.open_green_modal(page)
+    assert parser.open_green_modal(page) == "modal"
 
     assert page.locator(".VV_StandartModal__Inner").is_visible()
 
 
-def test_open_green_modal_returns_false_when_no_green(page, monkeypatch):
+def test_open_green_modal_returns_empty_when_no_green(page, monkeypatch):
     page.set_content(
         '<div id="js-Delivery__Order-green-state-empty" style="display:block">'
         "Зелёных ценников сейчас нет"
@@ -585,7 +585,45 @@ def test_open_green_modal_returns_false_when_no_green(page, monkeypatch):
     monkeypatch.setattr(parser, "close_popups", lambda target_page: None)
     monkeypatch.setattr(parser, "ensure_address", lambda target_page: None)
 
-    assert parser.open_green_modal(page) is False
+    assert parser.open_green_modal(page) == "empty"
+
+
+def test_open_green_modal_returns_slider_without_show_all(page, monkeypatch):
+    page.set_content(
+        """
+        <div id="js-Delivery__Order-green-state-not-empty">
+          <div class="js-order-form-green-labels">
+            <div class="ProductCard" data-id="101">
+              <a class="ProductCard__link" title="Товар из слайдера" href="/goods/101/"></a>
+              <div class="Price">99 ₽</div>
+            </div>
+          </div>
+        </div>
+        """
+    )
+    monkeypatch.setattr(parser, "_goto", lambda target_page, url: None)
+    monkeypatch.setattr(parser, "close_popups", lambda target_page: None)
+    monkeypatch.setattr(parser, "ensure_address", lambda target_page: None)
+
+    assert parser.open_green_modal(page) == "slider"
+
+
+def test_parse_green_slider_accepts_cards_without_green_marker(page):
+    page.set_content(
+        """
+        <div class="js-order-form-green-labels">
+          <div class="ProductCard" data-id="102">
+            <a class="ProductCard__link" title="Товар без маркера" href="/goods/102/"></a>
+            <div class="Price">49 ₽</div>
+          </div>
+        </div>
+        """
+    )
+
+    items = parse_green_slider(page)
+
+    assert [item["id"] for item in items] == ["102"]
+    assert items[0]["price"] == "49"
 
 
 # ---------------------------------------------------------------------------
@@ -608,7 +646,7 @@ def test_fetch_green_prices_cdp_skips_state_file(monkeypatch, tmp_path):
     monkeypatch.setattr(parser, "close_popups", lambda page: None)
     monkeypatch.setattr(parser, "ensure_address", lambda page: None)
     monkeypatch.setattr(parser, "cart_is_empty", lambda page: False)
-    monkeypatch.setattr(parser, "open_green_modal", lambda page: True)
+    monkeypatch.setattr(parser, "open_green_modal", lambda page: "modal")
     monkeypatch.setattr(parser, "parse_green_prices", lambda page: [{"id": "1"}])
 
     assert parser.fetch_green_prices() == [{"id": "1"}]

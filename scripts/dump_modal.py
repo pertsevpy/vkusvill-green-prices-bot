@@ -24,6 +24,7 @@ from src.parser import (  # noqa: E402
     ensure_address,
     open_green_modal,
     parse_green_prices,
+    parse_green_slider,
 )
 
 
@@ -70,10 +71,17 @@ def main() -> int:
         if cart_is_empty(page):
             add_first_piece_product(page)
 
-        if not open_green_modal(page):
+        status = open_green_modal(page)
+        if status == "empty":
             print("Зелёных ценников сейчас нет", file=sys.stderr)
             items = []
             modal_html = page.locator(GREEN_EMPTY).first.inner_html()
+        elif status == "slider":
+            items = parse_green_slider(page)
+            slider = page.locator(
+                ".js-order-form-green-labels-slider-wrp"
+            ).first
+            modal_html = slider.inner_html()
         else:
             items = parse_green_prices(page)
             modal = page.locator(".VV_StandartModal__Inner").first

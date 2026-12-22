@@ -54,19 +54,42 @@
 
 > ⚠️ Класс заголовка `js-vv25-forgot-modal__title` **общий** с модалкой
 > «Забытые товары». Всегда проверять текст: `"Зелёные ценники" in title`.
-> Если в корзине виден `#js-Delivery__Order-green-state-empty`, зелёных
-> ценников сейчас нет — модалку открывать не нужно.
+> Пустое состояние достоверно только после инициализации ленивой секции:
+> блок `#js-Delivery__Order-green-state-empty` без класса `hidden`, а
+> `#js-Delivery__Order-green-state-not-empty` при этом скрыт.
 
-## Кнопка «Показать все»
+## Кнопка «Показать все» и три состояния секции
 
 В корзине — кнопка `#js-Delivery__Order-green-show-all` рядом с блоком
 «Зелёные ценники» (внутри неё текст `Показать все`). Пока секция не
 загружена, у кнопки класс `_hidden` и `opacity: 0`, а карточки — скелетоны
 `_lazyView`. В модалке — `.ProductCardFTTotal__Bottom .VV_Button`.
 
-> ⚠️ Секция «Зелёные ценники» в корзине ленивая. После открытия `/cart/`
-> нужно прокрутить страницу (событие колеса мыши): без этого карточки
-> остаются скелетонами, а кнопка «Показать все» — скрытой.
+Секция ленивая, и её загрузчик (`initLazyGreenLabelsSlider`) по результату
+AJAX-запроса `/ajax/index_page_lazy_load.php` решает:
+
+1. `res.success != 'Y'` или пустой HTML → показывается
+   `#js-Delivery__Order-green-state-empty` (ценников нет);
+2. товаров **больше 4** → у `#js-Delivery__Order-green-show-all` снимается
+   класс `_hidden`, нужна модалка;
+3. товаров **4 или меньше** → кнопка «Показать все» **удаляется** из DOM,
+   а товары уже лежат в слайдере `.js-order-form-green-labels`.
+
+Бот вызывает загрузчик напрямую:
+
+```python
+page.evaluate(
+    "initLazyGreenLabelsSlider(jQuery("
+    "'.js-section-block-lazy[data-code=\"cart_green_labels\"]'))"
+)
+```
+
+Функции нужен jQuery-объект, а не DOM-элемент. Если функции на сайте нет,
+остаётся резервный путь — прокрутка колесом мыши.
+
+> ⚠️ Прокрутка может заблокировать вызов на десятки секунд (рендерер занят
+> инициализацией). Поэтому состояние проверяется до и после каждого шага,
+> включая случай, когда дедлайн уже истёк во время прокрутки.
 
 ## Порядок открытия модалки
 
@@ -74,8 +97,12 @@
 page.goto("https://vkusvill.ru/cart/", wait_until="networkidle")
 close_popups(page)          # cookie + онбординг + купон
 ensure_address(page)        # _no_delivery / _no_address → ошибка
-page.mouse.move(600, 400)
-page.mouse.wheel(0, 400)    # будим ленивую секцию «Зелёные ценники»
+# Секция ленивая: вызываем штатный загрузчик (или резервно прокручиваем)
+page.evaluate(
+    "initLazyGreenLabelsSlider(jQuery("
+    "'.js-section-block-lazy[data-code=\"cart_green_labels\"]'))"
+)
+# Состояния: empty | slider | modal (show-all без _hidden)
 page.wait_for_selector(
     "#js-Delivery__Order-green-show-all:not(._hidden)", timeout=20_000
 )
