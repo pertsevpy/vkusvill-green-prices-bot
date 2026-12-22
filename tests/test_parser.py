@@ -588,6 +588,39 @@ def test_open_green_modal_returns_empty_when_no_green(page, monkeypatch):
     assert parser.open_green_modal(page) == "empty"
 
 
+def test_open_green_modal_clicks_hidden_opacity_show_all_via_dom(page, monkeypatch):
+    """Кнопка может остаться с opacity: 0, если окно Chrome не рисует кадры."""
+    page.set_content(
+        """
+        <html><body>
+          <div style="height: 2500px"></div>
+          <button id="js-Delivery__Order-green-show-all" style="opacity: 0">
+            Показать все
+          </button>
+          <div class="VV_StandartModal__Inner" style="display: none">
+            <div class="VV_StandartModal__Title">Зелёные ценники (-40%)</div>
+            <div id="js-modal-cart-prods-items">
+              <div class="js-modal-cart-prods__item"></div>
+            </div>
+          </div>
+          <script>
+            document
+              .querySelector("#js-Delivery__Order-green-show-all")
+              .addEventListener("click", () => {
+                document.querySelector(".VV_StandartModal__Inner").style.display = "block";
+              });
+          </script>
+        </body></html>
+        """
+    )
+    monkeypatch.setattr(parser, "_goto", lambda target_page, url: None)
+    monkeypatch.setattr(parser, "close_popups", lambda target_page: None)
+    monkeypatch.setattr(parser, "ensure_address", lambda target_page: None)
+
+    assert parser.open_green_modal(page) == "modal"
+    assert page.locator(".VV_StandartModal__Inner").is_visible()
+
+
 def test_open_green_modal_returns_slider_without_show_all(page, monkeypatch):
     page.set_content(
         """

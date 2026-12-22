@@ -106,7 +106,10 @@ page.evaluate(
 page.wait_for_selector(
     "#js-Delivery__Order-green-show-all:not(._hidden)", timeout=20_000
 )
-page.locator("#js-Delivery__Order-green-show-all").click()
+# Кнопка может быть с opacity: 0 — жмём через DOM, не дожидаясь анимации
+page.evaluate(
+    "document.querySelector('#js-Delivery__Order-green-show-all').click()"
+)
 page.wait_for_selector(".VV_StandartModal__Inner", state="visible", timeout=20_000)
 title = (
     page.locator(".VV_StandartModal__Inner:visible .VV_StandartModal__Title")
@@ -117,6 +120,12 @@ page.wait_for_selector(
     "#js-modal-cart-prods-items .js-modal-cart-prods__item", timeout=20_000
 )
 ```
+
+> ⚠️ После снятия `_hidden` кнопка может остаться с `opacity: 0`: CSS-переход
+> не отрисовывается, если окно Chrome свёрнуто или кадры не рисуются. Обычный
+> Playwright `click()` в этом случае зависает на «waiting for element to be
+> visible, enabled and stable». Бот нажимает кнопку через DOM
+> (`button.click()`), и штатный обработчик `js-prods-modal` открывает модалку.
 
 ## Пример карточки (сокращённо)
 

@@ -601,12 +601,21 @@ def open_green_modal(page: Page) -> str:
         logger.info("Зелёных ценников <= 4 — читаем их из слайдера корзины")
         return "slider"
 
-    try:
-        page.locator(GREEN_SHOW_ALL).click()
-    except PlaywrightTimeoutError as exc:
-        raise RuntimeError(
-            "Не удалось нажать кнопку «Показать все» — возможно, её перекрывает попап."
-        ) from exc
+    # Кнопка может остаться с opacity: 0 из-за незавершённой CSS-анимации
+    # (например, если окно Chrome свёрнуто и кадры не рисуются). Обычный
+    # Playwright click ждёт стабильности элемента и зависает, поэтому жмём
+    # через DOM — обработчик сайта при этом срабатывает штатно.
+    clicked = page.evaluate(
+        """(selector) => {
+            const button = document.querySelector(selector);
+            if (!button) return false;
+            button.click();
+            return true;
+        }""",
+        GREEN_SHOW_ALL,
+    )
+    if not clicked:
+        raise RuntimeError("Кнопка «Показать все» исчезла до нажатия.")
 
     try:
         page.wait_for_selector(
