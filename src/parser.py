@@ -86,6 +86,7 @@ MODAL_CONTAINER = "#js-modal-cart-prods-items"
 GREEN_TITLE = "Зелёные ценники"
 GREEN_SHOW_ALL = "#js-Delivery__Order-green-show-all"
 GREEN_EMPTY = "#js-Delivery__Order-green-state-empty"
+GREEN_NOT_EMPTY = "#js-Delivery__Order-green-state-not-empty"
 
 POPUP_SELECTORS = (
     ".js-cookie-warning-close",
@@ -258,19 +259,32 @@ def _wait_for_green_show_all(page: Page) -> Locator | None:
     """
     show_all = page.locator(GREEN_SHOW_ALL)
     empty = page.locator(GREEN_EMPTY)
+    not_empty = page.locator(GREEN_NOT_EMPTY)
     deadline = time.monotonic() + GREEN_WAIT_TIMEOUT_MS / 1000
+    scrolls = 0
     while time.monotonic() < deadline:
         # Купон или онбординг могут появиться не сразу и перехватить прокрутку.
         close_popups(page)
-        if empty.count() > 0 and empty.first.is_visible():
-            return None
+        # Сначала прокручиваем: ленивая секция загружается именно после скролла.
+        page.mouse.move(600, 400)
+        page.mouse.wheel(0, 400)
+        page.wait_for_timeout(1000)
+        scrolls += 1
+
         if show_all.count() > 0:
             classes = show_all.get_attribute("class") or ""
             if "_hidden" not in classes and show_all.is_visible():
                 return show_all
-        page.mouse.move(600, 400)
-        page.mouse.wheel(0, 400)
-        page.wait_for_timeout(700)
+
+        # «Пусто» считаем достоверным только после нескольких прокруток
+        # и когда «не-пустой» блок точно не показан.
+        if scrolls >= 2:
+            empty_visible = empty.count() > 0 and empty.first.is_visible()
+            not_empty_visible = (
+                not_empty.count() > 0 and not_empty.first.is_visible()
+            )
+            if empty_visible and not not_empty_visible:
+                return None
 
     raise RuntimeError(
         "В корзине не найдена активная кнопка «Показать все». "
