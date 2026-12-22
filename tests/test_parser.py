@@ -6,6 +6,7 @@ import json
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -814,6 +815,38 @@ def test_menu_commands_and_plain_text(menu_capture):
     count = len(sends)
     menu.handle_update(_message_update("текст в группе", chat_type="group"))
     assert len(sends) == count
+
+
+def test_menu_polling_processes_update(monkeypatch, menu_capture):
+    sends, _edits, _answers = menu_capture
+    stop_event = threading.Event()
+    batches = [
+        [
+            {
+                "update_id": 1,
+                "message": {
+                    "chat": {"id": 42, "type": "private"},
+                    "text": "/menu",
+                },
+            }
+        ]
+    ]
+
+    def fake_fetch(offset=None, timeout=20):
+        if batches:
+            return batches.pop(0)
+        stop_event.set()
+        return []
+
+    monkeypatch.setattr(telegram, "set_telegram_commands", lambda commands: True)
+    monkeypatch.setattr(telegram, "fetch_updates", fake_fetch)
+
+    thread = menu.start_polling(stop_event)
+    thread.join(timeout=3)
+
+    assert not thread.is_alive()
+    assert sends
+    assert "Зелёные ценники" in sends[-1][1]
 
 
 # ---------------------------------------------------------------------------
