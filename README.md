@@ -78,6 +78,41 @@ python -m src.bot
 Остановка — `Ctrl+C` или `SIGTERM`: бот завершает текущую итерацию
 и выходит, не дожидаясь конца интервала.
 
+### Скрипты запуска
+
+```bash
+./scripts/start.sh
+```
+
+Скрипт активирует `.venv`, при необходимости запускает Chrome/Chromium с
+CDP, ждёт готовности порта и запускает бота. Если CDP уже доступен,
+браузер повторно не запускается. После остановки бота Chrome остаётся
+работать.
+
+Отдельные шаги:
+
+```bash
+./scripts/start_chrome.sh   # только Chrome/Chromium с CDP
+./scripts/start_bot.sh      # только бот: активировать .venv и запустить
+```
+
+`start.sh` использует `CDP_URL` из окружения или `.env`, а если его нет —
+`http://127.0.0.1:9222`. `start_bot.sh` без `start.sh` использует
+`CDP_URL` из `.env` как обычно.
+
+Переменные для запуска браузера:
+
+- `CHROME_BIN` — путь к Chrome/Chromium;
+- `CHROME_PROFILE` — каталог профиля (по умолчанию существующий
+  `.venv/chrome-profile-main`, иначе `$XDG_DATA_HOME/vv-green-chrome`);
+- `CHROME_HOME` — `HOME` для процесса браузера;
+- `CHROME_EXTRA_ARGS` — дополнительные аргументы Chrome через пробел;
+- `CHROME_NO_SANDBOX=0` — не передавать `--no-sandbox`;
+- `CHROME_DISABLE_GPU=0` — не передавать `--disable-gpu`.
+
+Для совместимости с текущим окружением скрипт по умолчанию передаёт
+`--no-sandbox`, `--disable-gpu`, а в Wayland-сессии — `--ozone-platform=x11`.
+
 ## Меню в Telegram
 
 Бот принимает команды и инлайн-кнопки:
