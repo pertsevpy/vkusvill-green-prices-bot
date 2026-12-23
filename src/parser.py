@@ -181,7 +181,11 @@ def browser_context(
     storage_state: Path | str | None = None,
     cdp_url: str | None = None,
 ) -> Iterator[tuple[BrowserContext, Page]]:
-    """Вернуть (context, page): свой Chromium или подключение к Chrome по CDP."""
+    """Вернуть (context, page): свой Chromium или подключение к Chrome по CDP.
+
+    В Playwright-режиме headless запускается полный Chromium, а не headless
+    shell: последний сайт обрабатывает иначе и не проходит выбор адреса.
+    """
     if headless is None:
         headless = config.HEADLESS
     if cdp_url is None:
@@ -214,6 +218,8 @@ def browser_context(
             return
 
         launch_kwargs: dict = {"headless": headless}
+        if headless:
+            launch_kwargs["channel"] = "chromium"
         context_kwargs: dict = {
             "storage_state": str(storage_state) if storage_state else None,
             "locale": "ru-RU",

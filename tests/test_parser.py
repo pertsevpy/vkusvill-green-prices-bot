@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 import threading
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 import requests
@@ -1371,6 +1372,93 @@ def test_fetch_green_prices_requires_state_without_cdp(monkeypatch, tmp_path):
 
     with pytest.raises(FileNotFoundError):
         parser.fetch_green_prices()
+
+
+# ---------------------------------------------------------------------------
+# Playwright-режим: выбор браузера
+# ---------------------------------------------------------------------------
+
+
+def _fake_playwright(monkeypatch):
+    playwright = MagicMock()
+    browser = MagicMock()
+    context = MagicMock()
+    page = MagicMock()
+    playwright.chromium.launch.return_value = browser
+    playwright.chromium.connect_over_cdp.return_value = browser
+    browser.new_context.return_value = context
+    browser.contexts = [context]
+    context.new_page.return_value = page
+
+    @contextmanager
+    def fake_sync_playwright():
+        yield playwright
+
+    monkeypatch.setattr(parser, "sync_playwright", fake_sync_playwright)
+    return playwright, browser, context, page
+
+
+def test_browser_context_playwright_headless_uses_full_chromium(monkeypatch):
+    monkeypatch.setattr(config, "STEALTH", False)
+    playwright, browser, context, page = _fake_playwright(monkeypatch)
+
+    with parser.browser_context(headless=True, cdp_url="") as (
+        actual_context,
+        actual_page,
+    ):
+        assert actual_context is context
+        assert actual_page is page
+
+    playwright.chromium.launch.assert_called_once_with(
+        headless=True,
+        channel="chromium",
+    )
+    playwright.chromium.connect_over_cdp.assert_not_called()
+    browser.close.assert_called_once()
+
+
+def test_browser_context_playwright_headful_keeps_channel_default(monkeypatch):
+    monkeypatch.setattr(config, "STEALTH", False)
+    playwright, browser, context, page = _fake_playwright(monkeypatch)
+
+    with parser.browser_context(headless=False, cdp_url=""):
+        pass
+
+    playwright.chromium.launch.assert_called_once_with(headless=False)
+    playwright.chromium.connect_over_cdp.assert_not_called()
+    browser.close.assert_called_once()
+
+
+def test_browser_context_cdp_does_not_launch_playwright_browser(monkeypatch):
+    playwright, browser, context, page = _fake_playwright(monkeypatch)
+
+    with parser.browser_context(
+        headless=True, cdp_url="http://127.0.0.1:9222"
+    ) as (actual_context, actual_page):
+        assert actual_context is context
+        assert actual_page is page
+
+    playwright.chromium.connect_over_cdp.assert_called_once_with(
+        "http://127.0.0.1:9222"
+    )
+    playwright.chromium.launch.assert_not_called()
+    browser.close.assert_not_called()
+
+
+def test_browser_context_stealth_keeps_full_chromium_and_args(monkeypatch):
+    monkeypatch.setattr(config, "STEALTH", True)
+    monkeypatch.setattr(parser, "Stealth", None)
+    playwright, browser, context, page = _fake_playwright(monkeypatch)
+
+    with parser.browser_context(headless=True, cdp_url=""):
+        pass
+
+    playwright.chromium.launch.assert_called_once_with(
+        headless=True,
+        channel="chromium",
+        args=["--disable-blink-features=AutomationControlled"],
+    )
+    browser.close.assert_called_once()
 
 
 # ---------------------------------------------------------------------------

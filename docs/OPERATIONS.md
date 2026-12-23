@@ -48,10 +48,16 @@ docker build -t vv-green-bot .
 docker run -d --name vv-green \
   --restart unless-stopped \
   --env-file .env \
+  -e CDP_URL= \
   -v "$PWD/state.json:/app/state.json:ro" \
   -v "$PWD/data:/app/data" \
   vv-green-bot
 ```
+
+`-e CDP_URL=` явно очищает `CDP_URL` из env-файла: в контейнере нет
+запущенного Chrome, поэтому нужен Playwright-режим. Если же вы хотите
+использовать CDP и в контейнере, Chrome должен работать внутри него или
+рядом, а `CDP_URL` должен указывать на доступный адрес.
 
 `state.json` монтируется read-only; `last_items.json` пишется в `data/`
 (в контейнере это `/app/data/last_items.json` — значение по умолчанию
@@ -133,7 +139,7 @@ long polling и принимает команды `/menu`, `/status`, `/address`
 
 | Симптом | Причина | Лечение |
 |---|---|---|
-| Сайт отвечает `401`/`403` в окне Playwright (`QRATOR`) | антибот блокирует браузер, запущенный Playwright | запустить обычный Chrome с remote debugging и использовать `CDP_URL` (см. ниже) |
+| Сайт отвечает `401`/`403` в окне Playwright (`QRATOR`) | антибот не принимает браузер/UA | проверить, что headless запускает полный Playwright Chromium (`channel="chromium"`); если блокировка остаётся — использовать CDP-режим (см. ниже) |
 | Купон «−200 ₽» или онбординг перекрывают корзину | autoshow-попапы VkusVill | `close_popups()` закрывает их автоматически; при смене вёрстки проверить `#js-cart-yellow-promocode .VV_ModalCloser` |
 | `Файл сессии ... не найден` | нет `state.json` | `python scripts/init_state.py` |
 | `Адрес доставки не выбран` | `state.json` протух | пересоздать сессию |
@@ -150,10 +156,11 @@ long polling и принимает команды `/menu`, `/status`, `/address`
 | В логе `getUpdates` ошибка | вебхук/конфликт другого polling | удалить вебхук или остановить второй экземпляр; бот использует long polling |
 | Бот сразу завершился | нет `state.json` (без `CDP_URL`) | см. сообщение в логе; создать сессию через `scripts/init_state.py` |
 
-## CDP-режим (обычный Chrome)
+## CDP-режим (существующий Chrome)
 
-Если QRATOR блокирует Chromium, запущенный Playwright, откройте обычный
-Chrome с remote debugging:
+CDP-режим полезен на домашнем сервере, когда бот должен работать с уже
+запущенным Chrome и его профилем. Он не использует `state.json` и
+не зависит от `HEADLESS`. Откройте обычный Chrome с remote debugging:
 
 ```bash
 google-chrome --remote-debugging-port=9222 \
@@ -183,13 +190,17 @@ DRY_RUN=1
 CDP-порт должен быть доступен только с localhost: не публикуйте его
 во внешнюю сеть.
 
-### Альтернатива без CDP (опционально)
+## Playwright-режим (без CDP)
 
-Можно запустить Playwright-браузер с антидетектом: `STEALTH=1` отключает
-`AutomationControlled`, включает «человеческое» окружение (UA системного
-Chrome, `1920×1080`, `timezone=Europe/Moscow`, `Accept-Language`) и
-`playwright-stealth`. Это не гарантирует обход QRATOR, поэтому основной
-способ — CDP с обычным Chrome.
+Если `CDP_URL` пуст, бот сам запускает полный Playwright Chromium. При
+`HEADLESS=1` используется `channel="chromium"`, а не headless shell:
+headless shell не проходит сценарий выбора адреса. Нужен `state.json`
+(`STATE_FILE`). Для Docker этот режим предпочтителен; в примере выше он
+включается через `-e CDP_URL=`.
+
+`STEALTH=1` включает дополнительную маскировку (`AutomationControlled`,
+«человеческое» окружение и `playwright-stealth`), но для работы с сайтом
+достаточно полного Chromium.
 
 ## Обновление селекторов
 

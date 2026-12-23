@@ -5,10 +5,12 @@
 Проект: Telegram-бот, парсит «Зелёные ценники» vkusvill.ru через Playwright.
 Язык: Python 3.11.
 Инфраструктура: см. `README.md`, `docs/ARCHITECTURE.md`.
-Если QRATOR блокирует Playwright-браузер, используйте `CDP_URL` (подключение
-к обычному Chrome). Если `TG_TOKEN`/`TG_CHAT_ID` не заданы, бот автоматически
-работает в режиме отладки (печатает данные парсинга и не обращается
-к `api.telegram.org`); принудительно включить отладку можно `DRY_RUN=1`.
+В headless-режиме Playwright использует полный Chromium (`channel="chromium"`),
+а не headless shell. Если QRATOR всё же блокирует Playwright, используйте
+`CDP_URL` (подключение к обычному Chrome). Если `TG_TOKEN`/`TG_CHAT_ID`
+не заданы, бот автоматически работает в режиме отладки (печатает данные
+парсинга и не обращается к `api.telegram.org`); принудительно включить
+отладку можно `DRY_RUN=1`.
 Флаги `--headless`/`--no-headless` переопределяют `HEADLESS`.
 
 ## Твоя зона ответственности

@@ -70,6 +70,8 @@ main()
 - `browser_context(...)` — контекстный менеджер для скриптов и `fetch_*`;
   поддерживает запуск своего Chromium и `chromium.connect_over_cdp()`.
   В CDP-режиме закрывается только созданная вкладка, внешний Chrome остаётся.
+  В Playwright-режиме при `HEADLESS=1` запускается полный Chromium
+  (`channel="chromium"`), а не headless shell.
   При `STEALTH=1` запуск Playwright включает антидетект
   (`--disable-blink-features=AutomationControlled`, «человеческое» окружение
   и playwright-stealth); без CDP — обычный запуск.
