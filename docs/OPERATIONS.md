@@ -63,6 +63,16 @@ docker run -d --name vv-green \
 (в контейнере это `/app/data/last_items.json` — значение по умолчанию
 для `ITEMS_FILE`). Перед запуском контейнера файл `state.json` должен уже
 существовать.
+Если `state.json` создан свежим Playwright-браузером и сайт вернул 403
+(например, в файле остался только `qrator_jsr`), экспортируйте сессию из
+работающего CDP Chrome на хосте:
+
+```bash
+python scripts/export_state.py
+```
+
+Скрипт использует `CDP_URL` и сохраняет `state.json` (или путь из
+`--output`). Затем этот файл монтируется в контейнер как обычно.
 Настройки меню (`settings.json`) также лежат в `data/` и сохраняются
 благодаря volume `-v "$PWD/data:/app/data"`.
 Тихие часы считаются по локальному времени контейнера; если оно отличается
@@ -155,6 +165,7 @@ long polling и принимает команды `/menu`, `/status`, `/address`
 | Меню не отвечает | нет `TG_TOKEN`/`TG_CHAT_ID`, `DRY_RUN=1`, другой экземпляр бота с тем же токеном | проверить `.env`, остановить второй экземпляр |
 | В логе `getUpdates` ошибка | вебхук/конфликт другого polling | удалить вебхук или остановить второй экземпляр; бот использует long polling |
 | Бот сразу завершился | нет `state.json` (без `CDP_URL`) | см. сообщение в логе; создать сессию через `scripts/init_state.py` |
+| `state.json` маленький, сайт отвечает 403 | свежий Playwright-браузер заблокирован QRATOR | экспортировать сессию из рабочего CDP Chrome: `python scripts/export_state.py` |
 
 ## CDP-режим (существующий Chrome)
 
@@ -197,6 +208,9 @@ CDP-порт должен быть доступен только с localhost: �
 headless shell не проходит сценарий выбора адреса. Нужен `state.json`
 (`STATE_FILE`). Для Docker этот режим предпочтителен; в примере выше он
 включается через `-e CDP_URL=`.
+
+Если `scripts/init_state.py` получает 403 от QRATOR, используйте экспорт
+из рабочего CDP Chrome: `python scripts/export_state.py`.
 
 `STEALTH=1` включает дополнительную маскировку (`AutomationControlled`,
 «человеческое» окружение и `playwright-stealth`), но для работы с сайтом

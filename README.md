@@ -31,7 +31,8 @@ Telegram-бот, который раз в час парсит модальное
 - Обычный Chrome/Chromium — для CDP-режима (существующий профиль, домашний сервер)
 - Доступ к `https://vkusvill.ru` (без VPN, регион РФ)
 - Telegram Bot Token + `chat_id`
-- Один раз пройденный мастер выбора адреса (см. `scripts/init_state.py`)
+- Один раз созданная сессия `state.json` (см. `scripts/init_state.py` и
+  `scripts/export_state.py`)
 
 ## Установка
 
@@ -167,14 +168,27 @@ CDP, ждёт готовности порта и запускает бота. Е
 (`channel="chromium"`), а не headless shell: сайт по-разному обрабатывает
 эти сборки, и headless shell не проходит сценарий выбора адреса.
 
-- Нужен `state.json` или другой файл из `STATE_FILE`, созданный
-  `scripts/init_state.py`.
+- Нужен `state.json` или другой файл из `STATE_FILE`. Его можно создать
+  через `scripts/init_state.py` или экспортировать из работающего CDP
+  Chrome через `scripts/export_state.py`.
 - `HEADLESS=1` — без окна (по умолчанию), `HEADLESS=0` — с окном.
 - `STEALTH=1` включает дополнительную маскировку, но для работы с сайтом
   достаточно полного Chromium.
 - Для Docker этот режим предпочтителен: `CDP_URL=` должен быть пустым,
   а `state.json` монтируется в контейнер. Подробнее — в
   [docs/OPERATIONS.md](docs/OPERATIONS.md).
+
+Если свежий Playwright-браузер получает от QRATOR 403, `scripts/init_state.py`
+не сохранит пустую сессию. В этом случае экспортируйте сессию из уже
+работающего CDP Chrome:
+
+```bash
+python scripts/export_state.py
+```
+
+Скрипт подключается по `CDP_URL`, сохраняет cookies/localStorage в
+`state.json` (или в путь из `--output`) и не закрывает Chrome. После этого
+можно запускать Playwright-режим с пустым `CDP_URL`.
 
 ### CDP-режим (существующий Chrome)
 
@@ -264,7 +278,11 @@ vkusvill-green-prices-bot/
 │   └── config.py
 ├── scripts/
 │   ├── init_state.py
-│   └── dump_modal.py
+│   ├── export_state.py
+│   ├── dump_modal.py
+│   ├── start.sh
+│   ├── start_bot.sh
+│   └── start_chrome.sh
 ├── tests/
 │   ├── fixtures/
 │   │   ├── modal_green_prices.html
@@ -291,7 +309,8 @@ vkusvill-green-prices-bot/
 
 - Сайт может показать капчу при частых запусках.
 - Сессия привязана к `state.json`; если он протух — пересоздать
-  через `scripts/init_state.py`.
+  через `scripts/init_state.py` или экспортировать из CDP Chrome через
+  `scripts/export_state.py`.
 - Модалка «Зелёные ценники» доступна только при непустой корзине.
 - Сравнение цен идёт по цене за единицу (`/шт` или `/кг`).
 - Хранится только последний снимок; истории цен нет.

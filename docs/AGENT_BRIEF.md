@@ -7,7 +7,9 @@
 Инфраструктура: см. `README.md`, `docs/ARCHITECTURE.md`.
 В headless-режиме Playwright использует полный Chromium (`channel="chromium"`),
 а не headless shell. Если QRATOR всё же блокирует Playwright, используйте
-`CDP_URL` (подключение к обычному Chrome). Если `TG_TOKEN`/`TG_CHAT_ID`
+`CDP_URL` (подключение к обычному Chrome). Для Playwright-режима нужен
+`state.json`; если свежий Playwright получает 403, сессию экспортируют из
+CDP Chrome через `scripts/export_state.py`. Если `TG_TOKEN`/`TG_CHAT_ID`
 не заданы, бот автоматически работает в режиме отладки (печатает данные
 парсинга и не обращается к `api.telegram.org`); принудительно включить
 отладку можно `DRY_RUN=1`.
