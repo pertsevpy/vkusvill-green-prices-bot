@@ -254,6 +254,24 @@ def browser_context(
             browser.close()
 
 
+def _save_storage_state(
+    context: BrowserContext, path: Path | str | None = None
+) -> None:
+    """Атомарно сохранить обновлённый storage_state после успешной проверки."""
+    target = Path(path) if path is not None else config.STATE_FILE
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        context.storage_state(path=str(tmp))
+        tmp.chmod(0o600)
+        tmp.replace(target)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        logger.warning(
+            "Не удалось сохранить обновлённую сессию %s", target, exc_info=True
+        )
+
+
 def _goto(page: Page, url: str) -> None:
     last_abort: Exception | None = None
     for _ in range(3):
@@ -1018,7 +1036,7 @@ def fetch_green_prices() -> list[dict]:
         )
 
     storage_state = None if config.CDP_URL else config.STATE_FILE
-    with browser_context(storage_state=storage_state) as (_context, page):
+    with browser_context(storage_state=storage_state) as (context, page):
         _goto(page, f"{BASE_URL}/")
         close_popups(page)
         ensure_address(page)
@@ -1027,6 +1045,8 @@ def fetch_green_prices() -> list[dict]:
             add_first_piece_product(page)
 
         status = open_green_modal(page)
+        if not config.CDP_URL:
+            _save_storage_state(context)
         if status == "empty":
             return []
         if status == "slider":

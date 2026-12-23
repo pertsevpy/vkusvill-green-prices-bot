@@ -90,6 +90,9 @@ def test_diff_new_and_drop():
 - `browser_context`: headless Playwright запускает полный Chromium
   (`channel="chromium"`), headful не добавляет channel, CDP-режим не
   запускает Playwright-браузер;
+- `fetch_green_prices`/сессия: в Playwright-режиме после успешного
+  `open_green_modal` сохраняется `storage_state`, в CDP-режиме не
+  сохраняется; запись атомарная, права `600`;
 - `check_once`: пустой/короткий результат не сохраняется, валидный
   результат сохраняется и отправляется, исключение парсера логируется;
   в режиме отладки данные парсинга печатаются в консоль без вызова API;

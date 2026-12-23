@@ -1346,6 +1346,7 @@ def test_parse_green_slider_accepts_cards_without_green_marker(page):
 
 def test_fetch_green_prices_cdp_skips_state_file(monkeypatch, tmp_path):
     seen = {}
+    saved = []
 
     @contextmanager
     def fake_browser_context(**kwargs):
@@ -1361,9 +1362,15 @@ def test_fetch_green_prices_cdp_skips_state_file(monkeypatch, tmp_path):
     monkeypatch.setattr(parser, "cart_is_empty", lambda page: False)
     monkeypatch.setattr(parser, "open_green_modal", lambda page: "modal")
     monkeypatch.setattr(parser, "parse_green_prices", lambda page: [{"id": "1"}])
+    monkeypatch.setattr(
+        parser,
+        "_save_storage_state",
+        lambda context, path=None: saved.append(context),
+    )
 
     assert parser.fetch_green_prices() == [{"id": "1"}]
     assert seen["storage_state"] is None
+    assert saved == []
 
 
 def test_fetch_green_prices_requires_state_without_cdp(monkeypatch, tmp_path):
@@ -1372,6 +1379,47 @@ def test_fetch_green_prices_requires_state_without_cdp(monkeypatch, tmp_path):
 
     with pytest.raises(FileNotFoundError):
         parser.fetch_green_prices()
+
+
+def test_save_storage_state_writes_private_atomic_file(tmp_path):
+    class FakeContext:
+        def storage_state(self, *, path):
+            Path(path).write_text('{"cookies": []}', encoding="utf-8")
+
+    target = tmp_path / "state.json"
+    parser._save_storage_state(FakeContext(), target)
+
+    assert target.read_text(encoding="utf-8") == '{"cookies": []}'
+    assert target.stat().st_mode & 0o777 == 0o600
+    assert not (tmp_path / "state.json.tmp").exists()
+
+
+def test_fetch_green_prices_saves_session_without_cdp(monkeypatch, tmp_path):
+    saved = []
+
+    @contextmanager
+    def fake_browser_context(**kwargs):
+        yield object(), object()
+
+    monkeypatch.setattr(config, "CDP_URL", "")
+    monkeypatch.setattr(config, "STATE_FILE", tmp_path / "state.json")
+    (tmp_path / "state.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(parser, "browser_context", fake_browser_context)
+    monkeypatch.setattr(parser, "_goto", lambda page, url: None)
+    monkeypatch.setattr(parser, "close_popups", lambda page: None)
+    monkeypatch.setattr(parser, "ensure_address", lambda page: None)
+    monkeypatch.setattr(parser, "cart_is_empty", lambda page: False)
+    monkeypatch.setattr(parser, "open_green_modal", lambda page: "modal")
+    monkeypatch.setattr(parser, "parse_green_prices", lambda page: [{"id": "1"}])
+    monkeypatch.setattr(
+        parser,
+        "_save_storage_state",
+        lambda context, path=None: saved.append(context),
+    )
+
+    assert parser.fetch_green_prices() == [{"id": "1"}]
+    assert len(saved) == 1
+    assert saved[0] is not None
 
 
 # ---------------------------------------------------------------------------

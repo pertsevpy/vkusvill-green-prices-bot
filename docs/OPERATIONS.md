@@ -39,36 +39,42 @@ sudo systemctl enable --now vv-green-bot
 systemctl status vv-green-bot
 ```
 
-Права `vgbot` должны позволять чтение `state.json` и запись в `data/`.
+Права `vgbot` должны позволять чтение `state.json` и запись в `data/`;
+в Playwright-режиме также запись `state.json` (бот обновляет сессию).
 
 ### Вариант B — Docker
 
 ```bash
+mkdir -p session
 docker build -t vv-green-bot .
 docker run -d --name vv-green \
   --restart unless-stopped \
   --env-file .env \
   -e CDP_URL= \
-  -v "$PWD/state.json:/app/state.json:ro" \
+  -e STATE_FILE=/app/session/state.json \
+  -v "$PWD/session:/app/session" \
   -v "$PWD/data:/app/data" \
   vv-green-bot
 ```
+
+Каталог `session/` монтируется read-write: бот сохраняет туда обновлённые
+cookies/localStorage после успешных проверок. Перед первым запуском положите
+в него `state.json` (например, `cp state.json session/state.json`).
 
 `-e CDP_URL=` явно очищает `CDP_URL` из env-файла: в контейнере нет
 запущенного Chrome, поэтому нужен Playwright-режим. Если же вы хотите
 использовать CDP и в контейнере, Chrome должен работать внутри него или
 рядом, а `CDP_URL` должен указывать на доступный адрес.
 
-`state.json` монтируется read-only; `last_items.json` пишется в `data/`
-(в контейнере это `/app/data/last_items.json` — значение по умолчанию
-для `ITEMS_FILE`). Перед запуском контейнера файл `state.json` должен уже
-существовать.
-Если `state.json` создан свежим Playwright-браузером и сайт вернул 403
+`last_items.json` пишется в `data/` (в контейнере это
+`/app/data/last_items.json` — значение по умолчанию для `ITEMS_FILE`).
+Перед запуском контейнера файл `session/state.json` должен уже существовать.
+Если файл сессии создан свежим Playwright-браузером и сайт вернул 403
 (например, в файле остался только `qrator_jsr`), экспортируйте сессию из
-работающего CDP Chrome на хосте:
+работающего CDP Chrome на хосте сразу в каталог `session/`:
 
 ```bash
-python scripts/export_state.py
+python scripts/export_state.py --output session/state.json
 ```
 
 Скрипт использует `CDP_URL` и сохраняет `state.json` (или путь из
@@ -166,6 +172,7 @@ long polling и принимает команды `/menu`, `/status`, `/address`
 | В логе `getUpdates` ошибка | вебхук/конфликт другого polling | удалить вебхук или остановить второй экземпляр; бот использует long polling |
 | Бот сразу завершился | нет `state.json` (без `CDP_URL`) | см. сообщение в логе; создать сессию через `scripts/init_state.py` |
 | `state.json` маленький, сайт отвечает 403 | свежий Playwright-браузер заблокирован QRATOR | экспортировать сессию из рабочего CDP Chrome: `python scripts/export_state.py` |
+| После нескольких успешных проверок сайт отвечает 403 | истекли короткоживущие QRATOR-куки | Playwright-режим сохраняет state после успешных проверок; при необходимости обновить сессию из CDP Chrome: `python scripts/export_state.py` |
 
 ## CDP-режим (существующий Chrome)
 
@@ -209,6 +216,11 @@ headless shell не проходит сценарий выбора адреса.
 (`STATE_FILE`). Для Docker этот режим предпочтителен; в примере выше он
 включается через `-e CDP_URL=`.
 
+После успешной проверки бот сохраняет обновлённые cookies/localStorage
+обратно в `STATE_FILE`. QRATOR-куки короткоживущие; если сессия всё равно
+истекает, обновляйте её из работающего CDP Chrome
+(`scripts/export_state.py`, например по таймеру).
+
 Если `scripts/init_state.py` получает 403 от QRATOR, используйте экспорт
 из рабочего CDP Chrome: `python scripts/export_state.py`.
 
@@ -228,13 +240,15 @@ headless shell не проходит сценарий выбора адреса.
 ## Бэкапы
 
 - `data/last_items.json` — не критично: восстановится за один прогон.
-- `state.json` — критично: без него нужен ручной `scripts/init_state.py`.
+- `state.json` — критично: без него нужен ручной `scripts/init_state.py`
+  или экспорт из CDP Chrome (`scripts/export_state.py`).
 - `.env` — хранить в секретах, не в git.
 
 ## Ротация
 
-- `state.json` — пересоздавать при ошибке «Адрес доставки не выбран»
-  или примерно раз в 30 дней.
+- `state.json` — бот обновляет его после успешных проверок; при 403/истечении
+  QRATOR-куков экспортировать из работающего CDP Chrome
+  (`scripts/export_state.py`).
 - `data/last_items.json` — не растёт (перезапись), чистить не нужно.
 - `docs/dumps/` — диагностические дампы, в git не попадают; можно
   периодически удалять.
