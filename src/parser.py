@@ -17,6 +17,7 @@ from playwright.sync_api import (
     BrowserContext,
     Locator,
     Page,
+    Response,
     TimeoutError as PlaywrightTimeoutError,
     sync_playwright,
 )
@@ -151,6 +152,18 @@ class BrowserConnectionError(RuntimeError):
     """Не удалось подключиться к браузеру по CDP."""
 
 
+class SiteHttpError(RuntimeError):
+    """Сайт вернул HTTP-ошибку (QRATOR/403, 429, 5xx)."""
+
+    def __init__(self, status: int, url: str, hint: str = "") -> None:
+        self.status = status
+        self.url = url
+        message = f"Сайт вернул HTTP {status} для {url}"
+        if hint:
+            message += f": {hint}"
+        super().__init__(message)
+
+
 def parse_price(value: object) -> float:
     """Преобразовать цену из строки/числа в float; нечисловое значение → 0.0."""
     if value is None:
@@ -272,16 +285,63 @@ def _save_storage_state(
         )
 
 
+def _http_error_status(page: Page, response: Response | None) -> int | None:
+    """Определить HTTP-ошибку по ответу или странице (QRATOR отдаёт 401/403)."""
+    title = page.title().strip()
+    match = re.match(r"HTTP\s+(\d{3})\b", title)
+    if match:
+        return int(match.group(1))
+
+    status = response.status if response is not None else None
+    if status is None:
+        body = page.evaluate("document.body ? document.body.innerText : ''")
+        if "Доступ к сайту" in body or "403 Error" in body:
+            return 403
+        return None
+    if status == 401:
+        # Сайт иногда отдаёт 401 на промежуточный запрос, но сама страница
+        # при этом рабочая. Ошибкой считаем только явную страницу блокировки.
+        body = page.evaluate("document.body ? document.body.innerText : ''")
+        if "Доступ к сайту" in body or "403 Error" in body:
+            return status
+        return None
+    if status >= 400:
+        return status
+    return None
+
+
+def _raise_for_http_error(
+    page: Page, response: Response | None, url: str
+) -> None:
+    status = _http_error_status(page, response)
+    if status is None:
+        return
+    if status in (401, 403):
+        hint = (
+            "QRATOR/блокировка или протухшая сессия; обновите state.json "
+            "из CDP Chrome или используйте CDP-режим"
+        )
+    elif status == 429:
+        hint = "слишком много запросов; увеличьте INTERVAL_SEC"
+    elif status >= 500:
+        hint = "сайт временно недоступен; повторите позже"
+    else:
+        hint = "проверьте доступность сайта"
+    raise SiteHttpError(status, url, hint)
+
+
 def _goto(page: Page, url: str) -> None:
     last_abort: Exception | None = None
     for _ in range(3):
         try:
-            page.goto(url, wait_until="networkidle", timeout=DEFAULT_TIMEOUT_MS)
-            return
+            response = page.goto(
+                url, wait_until="networkidle", timeout=DEFAULT_TIMEOUT_MS
+            )
         except PlaywrightTimeoutError:
             # Долгие фоновые запросы сайта не должны ронять проверку:
             # нужные элементы дальше ожидаются явно.
             logger.warning("Страница %s долго не достигает networkidle, продолжаем", url)
+            _raise_for_http_error(page, None, url)
             return
         except Exception as exc:
             if "ERR_ABORTED" not in str(exc):
@@ -289,6 +349,9 @@ def _goto(page: Page, url: str) -> None:
             last_abort = exc
             logger.debug("Навигация %s прервана, повторяю", url)
             page.wait_for_timeout(1500)
+        else:
+            _raise_for_http_error(page, response, url)
+            return
     if last_abort is not None:
         raise last_abort
 

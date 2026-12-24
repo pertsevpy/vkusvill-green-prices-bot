@@ -1422,6 +1422,69 @@ def test_fetch_green_prices_saves_session_without_cdp(monkeypatch, tmp_path):
     assert saved[0] is not None
 
 
+def test_goto_raises_site_http_error_on_qrator_page():
+    response = SimpleNamespace(status=401)
+    page = SimpleNamespace(
+        goto=lambda *args, **kwargs: response,
+        title=lambda: "HTTP 403",
+        evaluate=lambda script: (
+            "403 Error\nForbidden\n\nДоступ к сайту vkusvill.ru запрещен."
+        ),
+        wait_for_timeout=lambda ms: None,
+    )
+
+    with pytest.raises(parser.SiteHttpError) as exc_info:
+        parser._goto(page, "https://vkusvill.ru/")
+
+    assert exc_info.value.status == 403
+    assert "QRATOR" in str(exc_info.value)
+
+
+def test_goto_allows_401_on_loaded_site_page():
+    response = SimpleNamespace(status=401)
+    page = SimpleNamespace(
+        goto=lambda *args, **kwargs: response,
+        title=lambda: "ВкусВилл — интернет-магазин продуктов",
+        evaluate=lambda script: "Каталог",
+        wait_for_timeout=lambda ms: None,
+    )
+
+    parser._goto(page, "https://vkusvill.ru/")
+
+
+@pytest.mark.parametrize("status", [403, 429, 500])
+def test_goto_raises_site_http_error_for_bad_status(status):
+    response = SimpleNamespace(status=status)
+    page = SimpleNamespace(
+        goto=lambda *args, **kwargs: response,
+        title=lambda: "ВкусВилл — интернет-магазин продуктов",
+        evaluate=lambda script: "Каталог",
+        wait_for_timeout=lambda ms: None,
+    )
+
+    with pytest.raises(parser.SiteHttpError) as exc_info:
+        parser._goto(page, "https://vkusvill.ru/")
+
+    assert exc_info.value.status == status
+
+
+def test_goto_detects_http_error_after_timeout():
+    def failing_goto(*args, **kwargs):
+        raise parser.PlaywrightTimeoutError("networkidle timeout")
+
+    page = SimpleNamespace(
+        goto=failing_goto,
+        title=lambda: "HTTP 403",
+        evaluate=lambda script: "Доступ к сайту vkusvill.ru запрещен.",
+        wait_for_timeout=lambda ms: None,
+    )
+
+    with pytest.raises(parser.SiteHttpError) as exc_info:
+        parser._goto(page, "https://vkusvill.ru/")
+
+    assert exc_info.value.status == 403
+
+
 # ---------------------------------------------------------------------------
 # Playwright-режим: выбор браузера
 # ---------------------------------------------------------------------------
@@ -1707,6 +1770,19 @@ def test_check_once_warns_on_browser_connection_error(monkeypatch, caplog):
         bot.check_once()
 
     assert "Chrome недоступен" in caplog.text
+    assert "Парсинг упал" not in caplog.text
+
+
+def test_check_once_warns_on_site_http_error(monkeypatch, caplog):
+    def broken_fetch():
+        raise parser.SiteHttpError(403, "https://vkusvill.ru/", "QRATOR")
+
+    monkeypatch.setattr(bot, "fetch_green_prices", broken_fetch)
+
+    with caplog.at_level("WARNING"):
+        bot.check_once()
+
+    assert "HTTP 403" in caplog.text
     assert "Парсинг упал" not in caplog.text
 
 

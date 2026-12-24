@@ -9,7 +9,12 @@ import threading
 import time
 
 from src import config, menu, runtime, settings
-from src.parser import BrowserConnectionError, fetch_green_prices, get_last_address
+from src.parser import (
+    BrowserConnectionError,
+    SiteHttpError,
+    fetch_green_prices,
+    get_last_address,
+)
 from src.state import diff_items, load_last, save_last
 from src.telegram import format_startup_message, format_updates, send_telegram
 
@@ -106,6 +111,18 @@ def check_once() -> None:
         items = fetch_green_prices()
     except BrowserConnectionError as exc:
         # Chrome не запущен / CDP недоступен — краткое предупреждение без traceback.
+        logger.warning("%s", exc)
+        runtime.update(
+            last_check_at=time.time(),
+            last_check_ok=False,
+            last_error=str(exc)[:300],
+            items_count=0,
+            new_count=0,
+            drop_count=0,
+        )
+        return
+    except SiteHttpError as exc:
+        # HTTP 401/403/429/5xx — понятная ошибка без traceback.
         logger.warning("%s", exc)
         runtime.update(
             last_check_at=time.time(),

@@ -97,6 +97,10 @@ python scripts/export_state.py --output session/state.json
 - `Модалка открыта: ...` — модалка найдена;
 - `Новых: N, снижений: M` — результат diff;
 - `Парсинг упал` — исключение в парсере (с traceback);
+- `Сайт вернул HTTP 401/403 ...` — QRATOR или протухшая сессия;
+  проверка остановлена, traceback не печатается;
+- `Сайт вернул HTTP 429/5xx ...` — rate limit или временная недоступность
+  сайта; проверка остановлена без traceback;
 - `Сообщение отправлено в Telegram` — доставка;
 - `Сетевая ошибка Telegram ... повтор через N с` — временный сбой связи
   или API, отправка повторится (всего до 3 попыток);
@@ -111,7 +115,8 @@ journalctl -u vv-green-bot -f
 docker logs -f vv-green
 ```
 
-Ошибки Playwright логируются с `log.exception` — stack trace сохраняется.
+Ошибки Playwright, не связанные с HTTP-статусом, логируются с `log.exception`
+— stack trace сохраняется. HTTP-ошибки обрабатываются отдельно как WARNING.
 
 ## Мониторинг
 
