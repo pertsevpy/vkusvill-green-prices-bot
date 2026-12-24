@@ -302,7 +302,11 @@ def _http_error_status(page: Page, response: Response | None) -> int | None:
         # Сайт иногда отдаёт 401 на промежуточный запрос, но сама страница
         # при этом рабочая. Ошибкой считаем только явную страницу блокировки.
         body = page.evaluate("document.body ? document.body.innerText : ''")
-        if "Доступ к сайту" in body or "403 Error" in body:
+        if (
+            "Доступ к сайту" in body
+            or "403 Error" in body
+            or not (title or body.strip())
+        ):
             return status
         return None
     if status >= 400:
@@ -330,6 +334,19 @@ def _raise_for_http_error(
     raise SiteHttpError(status, url, hint)
 
 
+def _wait_for_page_content(page: Page, timeout_ms: int = 2_000) -> None:
+    """QRATOR иногда заполняет страницу 403 через несколько сотен мс."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    while time.monotonic() < deadline:
+        if page.title().strip():
+            return
+        if page.evaluate(
+            "document.body ? document.body.innerText : ''"
+        ).strip():
+            return
+        page.wait_for_timeout(100)
+
+
 def _goto(page: Page, url: str) -> None:
     last_abort: Exception | None = None
     for _ in range(3):
@@ -341,6 +358,7 @@ def _goto(page: Page, url: str) -> None:
             # Долгие фоновые запросы сайта не должны ронять проверку:
             # нужные элементы дальше ожидаются явно.
             logger.warning("Страница %s долго не достигает networkidle, продолжаем", url)
+            _wait_for_page_content(page)
             _raise_for_http_error(page, None, url)
             return
         except Exception as exc:
@@ -350,6 +368,8 @@ def _goto(page: Page, url: str) -> None:
             logger.debug("Навигация %s прервана, повторяю", url)
             page.wait_for_timeout(1500)
         else:
+            if response is None or response.status == 401:
+                _wait_for_page_content(page)
             _raise_for_http_error(page, response, url)
             return
     if last_abort is not None:

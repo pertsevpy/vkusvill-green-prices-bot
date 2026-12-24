@@ -1485,6 +1485,35 @@ def test_goto_detects_http_error_after_timeout():
     assert exc_info.value.status == 403
 
 
+def test_goto_waits_for_delayed_qrator_page():
+    response = SimpleNamespace(status=401)
+    titles = iter(["", "", "HTTP 403"])
+    page = SimpleNamespace(
+        goto=lambda *args, **kwargs: response,
+        title=lambda: next(titles, "HTTP 403"),
+        evaluate=lambda script: "",
+        wait_for_timeout=lambda ms: None,
+    )
+
+    with pytest.raises(parser.SiteHttpError) as exc_info:
+        parser._goto(page, "https://vkusvill.ru/")
+
+    assert exc_info.value.status == 403
+
+
+def test_goto_allows_delayed_401_on_loaded_site_page():
+    response = SimpleNamespace(status=401)
+    titles = iter(["", "ВкусВилл — интернет-магазин продуктов"])
+    page = SimpleNamespace(
+        goto=lambda *args, **kwargs: response,
+        title=lambda: next(titles, "ВкусВилл — интернет-магазин продуктов"),
+        evaluate=lambda script: "Каталог",
+        wait_for_timeout=lambda ms: None,
+    )
+
+    parser._goto(page, "https://vkusvill.ru/")
+
+
 # ---------------------------------------------------------------------------
 # Playwright-режим: выбор браузера
 # ---------------------------------------------------------------------------
