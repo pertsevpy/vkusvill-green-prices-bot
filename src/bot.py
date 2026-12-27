@@ -8,7 +8,7 @@ import signal
 import threading
 import time
 
-from src import config, menu, runtime, settings
+from src import config, menu, outbox, runtime, settings
 from src.parser import (
     BrowserConnectionError,
     SiteHttpError,
@@ -16,7 +16,11 @@ from src.parser import (
     get_last_address,
 )
 from src.state import diff_items, load_last, save_last
-from src.telegram import format_startup_message, format_updates, send_telegram
+from src.telegram import (
+    format_startup_message,
+    format_update_messages,
+    send_telegram,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -104,9 +108,30 @@ def _skip_check(settings_data: dict) -> tuple[str | None, float]:
     return None, 0.0
 
 
+def _flush_notifications(settings_data: dict) -> None:
+    """Повторить отправку очереди, если уведомления сейчас разрешены."""
+    if config.debug_mode() or not settings.notifications_enabled(settings_data):
+        return
+    try:
+        report = outbox.flush_pending()
+    except OSError:
+        logger.exception("Не удалось сохранить очередь уведомлений")
+        return
+    if report.delivered or report.failed or report.dropped:
+        logger.info(
+            "Очередь Telegram: доставлено %d, ошибок %d, удалено %d, "
+            "осталось %d",
+            report.delivered,
+            report.failed,
+            report.dropped,
+            report.pending,
+        )
+
+
 def check_once() -> None:
     """Один цикл: получить товары, сравнить со снимком, уведомить, сохранить."""
     logger.info("=== Проверка ===")
+    _flush_notifications(settings.load_settings())
     try:
         items = fetch_green_prices()
     except BrowserConnectionError as exc:
@@ -191,15 +216,27 @@ def check_once() -> None:
         if not enabled:
             logger.debug("Уведомления выключены — сообщение не отправлено")
         elif send_new or send_drops:
-            message = format_updates(send_new, send_drops)
-            if not send_telegram(message):
-                logger.error("Не удалось отправить сообщение в Telegram")
+            chunks = format_update_messages(send_new, send_drops)
+            try:
+                outbox.enqueue_messages(chunks)
+            except OSError:
+                logger.exception("Не удалось сохранить очередь уведомлений")
+                runtime.update(
+                    last_check_at=time.time(),
+                    last_check_ok=False,
+                    last_error="Не удалось сохранить очередь уведомлений",
+                    items_count=len(items),
+                    new_count=len(new_items),
+                    drop_count=len(price_drops),
+                )
+                return
         else:
             logger.debug(
                 "Все типы уведомлений выключены — сообщение не отправлено"
             )
 
     save_last(items)
+    _flush_notifications(settings_data)
     runtime.update(
         last_check_at=time.time(),
         last_check_ok=True,
@@ -293,9 +330,24 @@ def main(argv: list[str] | None = None) -> None:
                 if not startup_notified:
                     address = get_last_address()
                     if address:
-                        if settings.notifications_enabled(settings_data):
+                        if not settings.notifications_enabled(settings_data):
+                            startup_notified = True
+                        elif config.debug_mode():
                             send_telegram(format_startup_message(address))
-                        startup_notified = True
+                            startup_notified = True
+                        else:
+                            try:
+                                outbox.enqueue_messages(
+                                    [format_startup_message(address)]
+                                )
+                            except OSError:
+                                logger.exception(
+                                    "Не удалось поставить уведомление о запуске "
+                                    "в очередь"
+                                )
+                            else:
+                                _flush_notifications(settings_data)
+                                startup_notified = True
             except Exception as exc:
                 logger.exception("Непредвиденная ошибка в цикле проверки")
                 runtime.update(

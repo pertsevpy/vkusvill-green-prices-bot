@@ -78,6 +78,7 @@ MIN_DROP_PCT = _env_float("MIN_DROP_PCT", 0.0)
 STATE_FILE = _env_path("STATE_FILE", BASE_DIR / "state.json")
 ITEMS_FILE = _env_path("ITEMS_FILE", BASE_DIR / "data" / "last_items.json")
 SETTINGS_FILE = _env_path("SETTINGS_FILE", BASE_DIR / "data" / "settings.json")
+OUTBOX_FILE = _env_path("OUTBOX_FILE", BASE_DIR / "data" / "outbox.json")
 
 
 def tg_chat_ids() -> list[str]:

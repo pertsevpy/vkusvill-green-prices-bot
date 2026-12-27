@@ -13,17 +13,37 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
-from src import bot, config, menu, parser, runtime, settings, telegram
+from src import (
+    bot,
+    config,
+    menu,
+    outbox,
+    parser,
+    runtime,
+    settings,
+    telegram,
+)
 from src.parser import parse_green_prices, parse_green_slider, parse_price
 from src.state import diff_items, load_last, save_last
-from src.telegram import format_new_items, format_startup_message, format_updates
+from src.telegram import (
+    format_new_items,
+    format_startup_message,
+    format_update_messages,
+    format_updates,
+    split_message,
+)
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
+
+
+def _text_units(value: str) -> int:
+    return len(value.encode("utf-16-le")) // 2
 
 
 @pytest.fixture(autouse=True)
 def _isolate_menu_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setattr(config, "OUTBOX_FILE", tmp_path / "outbox.json")
     monkeypatch.setattr(config, "ADDRESS_ENV", "Тестоград, улица Примерная, 1")
     monkeypatch.setattr(config, "ADDRESS", "Тестоград, улица Примерная, 1")
     monkeypatch.setattr(config, "TG_TOKEN", "")
@@ -365,6 +385,65 @@ def test_format_startup_message():
     assert "Тестоград" in msg
 
 
+def test_format_update_messages_splits_with_repeated_headers():
+    new_items = [
+        {
+            "id": str(index),
+            "name": f"Товар {index} " + "с длинным названием " * 3,
+            "url": f"https://vkusvill.ru/goods/{index}/",
+            "price": "100",
+            "old_price": "150",
+            "unit": "шт",
+            "rating": "4.8",
+        }
+        for index in range(60)
+    ]
+    drops = [
+        {
+            "id": f"d{index}",
+            "name": f"Сниженный товар {index}",
+            "url": f"https://vkusvill.ru/goods/d{index}/",
+            "price": "80",
+            "unit": "кг",
+            "price_changed_from": 120.0,
+            "drop_pct": 33.3,
+        }
+        for index in range(20)
+    ]
+
+    parts = format_update_messages(new_items, drops)
+
+    assert len(parts) > 1
+    assert all(
+        _text_units(part) <= telegram.TELEGRAM_MESSAGE_LIMIT
+        for part in parts
+    )
+    assert sum(part.count("• <a") for part in parts) == 80
+    assert all(
+        "Новые зелёные ценники" in part or "Цена снизилась" in part
+        for part in parts
+    )
+    combined = "\n".join(parts)
+    assert combined.count("🟢 <b>Новые зелёные ценники</b>") > 1
+    assert "(продолжение)" in combined
+
+
+def test_split_message_by_lines_and_long_line():
+    text = "\n".join(
+        f"<b>Строка {index}</b> " + "x" * 40 for index in range(30)
+    )
+    parts = split_message(text, limit=200)
+
+    assert len(parts) > 1
+    assert all(_text_units(part) <= 200 for part in parts)
+    assert "\n".join(parts) == text
+
+    long_line = "я" * 250
+    long_parts = split_message(f"<b>{long_line}</b>", limit=100)
+    assert all(_text_units(part) <= 100 for part in long_parts)
+    assert "".join(long_parts) == long_line
+
+
 def test_send_telegram_payload(monkeypatch):
     class DummyResponse:
         ok = True
@@ -502,6 +581,97 @@ def test_send_telegram_continues_with_other_chat_after_failure(monkeypatch):
     assert calls.count("43") == 1
 
 
+def test_send_telegram_to_chat_marks_400_as_permanent(monkeypatch):
+    class BadResponse:
+        ok = False
+        status_code = 400
+        text = ""
+
+        def json(self):
+            return {
+                "ok": False,
+                "description": "Bad Request: message is too long",
+            }
+
+    calls = []
+
+    def fake_post(url, json, timeout):
+        calls.append(json["text"])
+        return BadResponse()
+
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    monkeypatch.setattr(telegram.requests, "post", fake_post)
+
+    result = telegram.send_telegram_to_chat("hi", "42")
+
+    assert result.ok is False
+    assert result.retryable is False
+    assert "message is too long" in result.error
+    assert calls == ["hi"]
+
+
+def test_send_telegram_to_chat_marks_network_error_retryable(monkeypatch):
+    calls = []
+
+    def fake_post(url, json, timeout):
+        calls.append(json["chat_id"])
+        raise requests.exceptions.ConnectionError("Connection reset by peer")
+
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    monkeypatch.setattr(telegram.requests, "post", fake_post)
+    monkeypatch.setattr(telegram.time, "sleep", lambda _delay: None)
+
+    result = telegram.send_telegram_to_chat("hi", "42")
+
+    assert result.ok is False
+    assert result.retryable is True
+    assert "Сетевая ошибка" in result.error
+    assert len(calls) == telegram.TELEGRAM_MAX_ATTEMPTS
+
+
+def test_post_message_respects_retry_after(monkeypatch):
+    class LimitedResponse:
+        ok = False
+        status_code = 429
+        text = ""
+
+        def json(self):
+            return {
+                "ok": False,
+                "description": "Too Many Requests",
+                "parameters": {"retry_after": 7},
+            }
+
+    class OkResponse:
+        ok = True
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"ok": True}
+
+    responses = iter([LimitedResponse(), LimitedResponse(), OkResponse()])
+    sleeps = []
+
+    def fake_post(url, json, timeout):
+        return next(responses)
+
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    monkeypatch.setattr(telegram.requests, "post", fake_post)
+    monkeypatch.setattr(telegram.time, "sleep", sleeps.append)
+
+    result = telegram.send_telegram_to_chat("hi", "42")
+
+    assert result.ok is True
+    assert sleeps == [7.0, 7.0]
+
+
 def test_tg_chat_ids_parses_comma_separated(monkeypatch):
     monkeypatch.setattr(config, "TG_CHAT_ID", " 42 , 43 ,, ")
     assert config.tg_chat_ids() == ["42", "43"]
@@ -551,6 +721,30 @@ class _JsonResponse:
 
     def json(self):
         return self._data
+
+
+def test_send_telegram_sends_long_message_in_parts(monkeypatch):
+    payloads = []
+
+    def fake_post(url, json, timeout):
+        payloads.append(json)
+        return _JsonResponse({"ok": True})
+
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    monkeypatch.setattr(telegram.requests, "post", fake_post)
+
+    text = "\n".join(
+        f"<b>Строка {index}</b> " + "x" * 100 for index in range(100)
+    )
+
+    assert telegram.send_telegram(text) is True
+    assert len(payloads) > 1
+    assert all(
+        _text_units(payload["text"]) <= telegram.TELEGRAM_MESSAGE_LIMIT
+        for payload in payloads
+    )
 
 
 def test_send_chat_message_payload(monkeypatch):
@@ -616,6 +810,180 @@ def test_set_telegram_commands_payload(monkeypatch):
     commands = [{"command": "menu", "description": "Открыть меню"}]
     assert telegram.set_telegram_commands(commands) is True
     assert calls[0]["commands"] == commands
+
+
+# ---------------------------------------------------------------------------
+# outbox.py
+# ---------------------------------------------------------------------------
+
+
+def test_outbox_enqueue_messages_persists_per_chat(tmp_path):
+    path = tmp_path / "outbox.json"
+
+    created = outbox.enqueue_messages(
+        ["part 1", "part 2"], ["42", "43"], path=path, now=1000.0
+    )
+
+    loaded = outbox.load_outbox(path)
+    assert len(created) == 4
+    assert [(entry["chat_id"], entry["text"]) for entry in loaded] == [
+        ("42", "part 1"),
+        ("43", "part 1"),
+        ("42", "part 2"),
+        ("43", "part 2"),
+    ]
+    assert all(entry["created_at"] == 1000.0 for entry in loaded)
+    assert all(entry["attempts"] == 0 for entry in loaded)
+    assert all(entry["next_attempt_at"] == 0.0 for entry in loaded)
+    assert len({entry["id"] for entry in loaded}) == 4
+    assert not (tmp_path / "outbox.json.tmp").exists()
+
+
+def test_outbox_flush_delivers_and_clears_queue(tmp_path):
+    path = tmp_path / "outbox.json"
+    outbox.enqueue_messages(
+        ["part 1", "part 2"], ["42", "43"], path=path, now=1000.0
+    )
+    calls = []
+
+    def sender(text, chat_id):
+        calls.append((text, chat_id))
+        return telegram.TelegramDeliveryResult(True)
+
+    report = outbox.flush_pending(
+        path=path,
+        now=1001.0,
+        chat_ids=["42", "43"],
+        sender=sender,
+    )
+
+    assert report.delivered == 4
+    assert report.failed == 0
+    assert report.dropped == 0
+    assert report.pending == 0
+    assert calls == [
+        ("part 1", "42"),
+        ("part 1", "43"),
+        ("part 2", "42"),
+        ("part 2", "43"),
+    ]
+    assert outbox.load_outbox(path) == []
+    assert outbox.status(path).pending == 0
+
+
+def test_outbox_retries_failed_message_and_keeps_chat_order(tmp_path):
+    path = tmp_path / "outbox.json"
+    outbox.enqueue_messages(
+        ["part 1", "part 2"], ["42", "43"], path=path, now=1000.0
+    )
+    calls = []
+    failed_once = False
+
+    def sender(text, chat_id):
+        nonlocal failed_once
+        calls.append((text, chat_id))
+        if not failed_once and text == "part 1" and chat_id == "42":
+            failed_once = True
+            return telegram.TelegramDeliveryResult(
+                False, True, "network"
+            )
+        return telegram.TelegramDeliveryResult(True)
+
+    first = outbox.flush_pending(
+        path=path,
+        now=1001.0,
+        chat_ids=["42", "43"],
+        sender=sender,
+    )
+
+    assert first.delivered == 2
+    assert first.failed == 1
+    assert first.dropped == 0
+    assert first.pending == 2
+    assert first.last_error == "network"
+    assert calls == [
+        ("part 1", "42"),
+        ("part 1", "43"),
+        ("part 2", "43"),
+    ]
+    remaining = outbox.load_outbox(path)
+    assert [(item["text"], item["attempts"]) for item in remaining] == [
+        ("part 1", 1),
+        ("part 2", 0),
+    ]
+
+    calls_before = list(calls)
+    second = outbox.flush_pending(
+        path=path,
+        now=1031.0,
+        chat_ids=["42", "43"],
+        sender=sender,
+    )
+    assert calls == calls_before
+    assert second.pending == 2
+    assert second.failed == 0
+
+    third = outbox.flush_pending(
+        path=path,
+        now=1061.0,
+        chat_ids=["42", "43"],
+        sender=sender,
+    )
+    assert calls == calls_before + [
+        ("part 1", "42"),
+        ("part 2", "42"),
+    ]
+    assert third.delivered == 2
+    assert third.pending == 0
+
+
+def test_outbox_drops_stale_chats_and_permanent_errors(tmp_path):
+    path = tmp_path / "outbox.json"
+    outbox.enqueue_messages(["bad", "next"], ["42"], path=path, now=1000.0)
+    outbox.enqueue_messages(["stale"], ["99"], path=path, now=1000.0)
+    calls = []
+    fail = True
+
+    def sender(text, chat_id):
+        calls.append((text, chat_id))
+        if fail:
+            return telegram.TelegramDeliveryResult(
+                False, False, "HTTP 400"
+            )
+        return telegram.TelegramDeliveryResult(True)
+
+    first = outbox.flush_pending(
+        path=path,
+        now=1001.0,
+        chat_ids=["42"],
+        sender=sender,
+    )
+
+    assert calls == [("bad", "42")]
+    assert first.dropped == 2
+    assert first.pending == 1
+
+    fail = False
+    second = outbox.flush_pending(
+        path=path,
+        now=1002.0,
+        chat_ids=["42"],
+        sender=sender,
+    )
+
+    assert second.delivered == 1
+    assert second.pending == 0
+    assert calls[-1] == ("next", "42")
+
+
+def test_outbox_load_corrupt_file_returns_empty(tmp_path, caplog):
+    path = tmp_path / "outbox.json"
+    path.write_text("{broken", encoding="utf-8")
+
+    with caplog.at_level("WARNING"):
+        assert outbox.load_outbox(path) == []
+
+    assert outbox.status(path).pending == 0
 
 
 # ---------------------------------------------------------------------------
@@ -712,6 +1080,24 @@ def test_menu_status_shows_runtime(menu_capture, monkeypatch):
     assert "Новых: 1" in text
     assert "снижений: 2" in text
     assert "Тестоград" in text
+
+
+def test_menu_status_shows_pending_notifications(menu_capture):
+    _sends, edits, _answers = menu_capture
+    outbox.enqueue_messages(["part"], ["42"])
+    outbox.flush_pending(
+        chat_ids=["42"],
+        sender=lambda text, chat_id: telegram.TelegramDeliveryResult(
+            False, True, "network"
+        ),
+    )
+
+    menu.handle_update(_callback_update("menu:status"))
+
+    text = edits[-1][2]
+    assert "Очередь уведомлений" in text
+    assert "ждут повторной отправки" in text
+    assert "network" in text
 
 
 def test_menu_notifications_toggles_and_pause(menu_capture):
@@ -1606,31 +1992,43 @@ def test_browser_context_stealth_keeps_full_chromium_and_args(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def _patch_telegram_delivery(monkeypatch, result=None):
+    """Подменить сетевую отправку Telegram и записать вызовы."""
+    calls = []
+
+    def fake_send(text, chat_id):
+        calls.append((text, chat_id))
+        if result is None:
+            return telegram.TelegramDeliveryResult(True)
+        if callable(result):
+            return result(text, chat_id)
+        return result
+
+    monkeypatch.setattr(telegram, "send_telegram_to_chat", fake_send)
+    return calls
+
+
 def test_check_once_skips_empty_result(monkeypatch):
     saved = []
-    sent = []
     monkeypatch.setattr(bot, "fetch_green_prices", lambda: [])
     monkeypatch.setattr(bot, "save_last", lambda items: saved.append(items))
-    monkeypatch.setattr(bot, "send_telegram", lambda text: sent.append(text))
 
     bot.check_once()
 
     assert saved == []
-    assert sent == []
+    assert outbox.status().pending == 0
 
 
 def test_check_once_skips_too_few_items(monkeypatch):
     saved = []
-    sent = []
     monkeypatch.setattr(config, "MIN_ITEMS", 3)
     monkeypatch.setattr(bot, "fetch_green_prices", lambda: [{"id": "1"}])
     monkeypatch.setattr(bot, "save_last", lambda items: saved.append(items))
-    monkeypatch.setattr(bot, "send_telegram", lambda text: sent.append(text))
 
     bot.check_once()
 
     assert saved == []
-    assert sent == []
+    assert outbox.status().pending == 0
 
 
 def test_check_once_sends_and_saves(monkeypatch):
@@ -1640,7 +2038,6 @@ def test_check_once_sends_and_saves(monkeypatch):
         {"id": "3", "name": "C", "url": "u", "price": "70", "unit": "шт"},
     ]
     saved = []
-    sent = []
     monkeypatch.setattr(config, "TG_TOKEN", "token")
     monkeypatch.setattr(config, "TG_CHAT_ID", "42")
     monkeypatch.setattr(config, "DRY_RUN", False)
@@ -1648,14 +2045,17 @@ def test_check_once_sends_and_saves(monkeypatch):
     monkeypatch.setattr(bot, "fetch_green_prices", lambda: items)
     monkeypatch.setattr(bot, "load_last", lambda: {})
     monkeypatch.setattr(bot, "diff_items", lambda current, previous: (current, []))
-    monkeypatch.setattr(bot, "format_updates", lambda new, drops: "message")
-    monkeypatch.setattr(bot, "send_telegram", lambda text: sent.append(text) or True)
+    monkeypatch.setattr(
+        bot, "format_update_messages", lambda new, drops: ["message"]
+    )
     monkeypatch.setattr(bot, "save_last", lambda value: saved.append(value))
+    sent = _patch_telegram_delivery(monkeypatch)
 
     bot.check_once()
 
-    assert sent == ["message"]
+    assert sent == [("message", "42")]
     assert saved == [items]
+    assert outbox.status().pending == 0
 
 
 def test_skip_check_recognizes_pause_and_quiet():
@@ -1716,6 +2116,49 @@ def test_main_skips_check_during_quiet_hours(monkeypatch):
     assert instances[0].waits == [600.0]
 
 
+def test_main_queues_startup_notification(monkeypatch):
+    class FakeEvent:
+        def __init__(self):
+            self._set = False
+
+        def is_set(self):
+            return self._set
+
+        def set(self):
+            self._set = True
+
+        def wait(self, timeout=None):
+            self._set = True
+            return True
+
+    checks = []
+    monkeypatch.setattr(bot, "check_once", lambda: checks.append(1))
+    monkeypatch.setattr(
+        bot,
+        "get_last_address",
+        lambda: "Тестоград, улица Примерная, 1",
+    )
+    monkeypatch.setattr(bot, "_skip_check", lambda data: (None, 0.0))
+    monkeypatch.setattr(bot.threading, "Event", FakeEvent)
+    monkeypatch.setattr(bot.signal, "signal", lambda *args, **kwargs: None)
+    monkeypatch.setattr(bot.menu, "start_polling", lambda event: None)
+    monkeypatch.setattr(config, "CDP_URL", "http://127.0.0.1:9222")
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    monkeypatch.setattr(config, "INTERVAL_SEC", 3600)
+    sent = _patch_telegram_delivery(monkeypatch)
+
+    bot.main([])
+
+    assert checks == [1]
+    assert len(sent) == 1
+    assert sent[0][1] == "42"
+    assert "Бот запущен" in sent[0][0]
+    assert "Тестоград" in sent[0][0]
+    assert outbox.status().pending == 0
+
+
 def test_check_once_respects_disabled_notifications(monkeypatch):
     items = [
         {"id": "1", "name": "A", "url": "u", "price": "50", "unit": "шт"},
@@ -1723,7 +2166,6 @@ def test_check_once_respects_disabled_notifications(monkeypatch):
         {"id": "3", "name": "C", "url": "u", "price": "70", "unit": "шт"},
     ]
     saved = []
-    sent = []
     monkeypatch.setattr(config, "TG_TOKEN", "token")
     monkeypatch.setattr(config, "TG_CHAT_ID", "42")
     monkeypatch.setattr(config, "DRY_RUN", False)
@@ -1732,12 +2174,14 @@ def test_check_once_respects_disabled_notifications(monkeypatch):
     monkeypatch.setattr(bot, "load_last", lambda: {})
     monkeypatch.setattr(bot, "diff_items", lambda current, previous: (current, []))
     monkeypatch.setattr(bot, "save_last", lambda value: saved.append(value))
-    monkeypatch.setattr(bot, "send_telegram", lambda text: sent.append(text) or True)
+    sent = _patch_telegram_delivery(monkeypatch)
     settings.save_settings({"notifications": {"enabled": False}})
+    outbox.enqueue_messages(["pending"], ["42"])
 
     bot.check_once()
 
     assert sent == []
+    assert outbox.status().pending == 1
     assert saved == [items]
     status = runtime.snapshot()
     assert status["last_check_ok"] is True
@@ -1752,7 +2196,6 @@ def test_check_once_filters_notification_types(monkeypatch):
     ]
     previous = {"1": {"id": "1", "price": 200}}
     saved = []
-    sent = []
     monkeypatch.setattr(config, "TG_TOKEN", "token")
     monkeypatch.setattr(config, "TG_CHAT_ID", "42")
     monkeypatch.setattr(config, "DRY_RUN", False)
@@ -1760,7 +2203,7 @@ def test_check_once_filters_notification_types(monkeypatch):
     monkeypatch.setattr(bot, "fetch_green_prices", lambda: items)
     monkeypatch.setattr(bot, "load_last", lambda: previous)
     monkeypatch.setattr(bot, "save_last", lambda value: saved.append(value))
-    monkeypatch.setattr(bot, "send_telegram", lambda text: sent.append(text) or True)
+    sent = _patch_telegram_delivery(monkeypatch)
     settings.save_settings(
         {"notifications": {"new_items": False, "price_drops": True}}
     )
@@ -1769,8 +2212,99 @@ def test_check_once_filters_notification_types(monkeypatch):
 
     assert saved == [items]
     assert len(sent) == 1
-    assert "Цена снизилась" in sent[0]
-    assert "Новые зелёные ценники" not in sent[0]
+    assert "Цена снизилась" in sent[0][0]
+    assert "Новые зелёные ценники" not in sent[0][0]
+    assert outbox.status().pending == 0
+
+
+def test_check_once_keeps_undelivered_in_queue_and_saves(monkeypatch):
+    items = [
+        {"id": "1", "name": "A", "url": "u", "price": "50", "unit": "шт"},
+        {"id": "2", "name": "B", "url": "u", "price": "60", "unit": "шт"},
+        {"id": "3", "name": "C", "url": "u", "price": "70", "unit": "шт"},
+    ]
+    saved = []
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    monkeypatch.setattr(config, "MIN_ITEMS", 3)
+    monkeypatch.setattr(bot, "fetch_green_prices", lambda: items)
+    monkeypatch.setattr(bot, "load_last", lambda: {})
+    monkeypatch.setattr(bot, "diff_items", lambda current, previous: (current, []))
+    monkeypatch.setattr(
+        bot, "format_update_messages", lambda new, drops: ["part"]
+    )
+    monkeypatch.setattr(bot, "save_last", lambda value: saved.append(value))
+    sent = _patch_telegram_delivery(
+        monkeypatch,
+        telegram.TelegramDeliveryResult(False, True, "network"),
+    )
+
+    bot.check_once()
+
+    assert saved == [items]
+    assert sent == [("part", "42")]
+    queue_status = outbox.status()
+    assert queue_status.pending == 1
+    assert queue_status.last_error == "network"
+    entry = outbox.load_outbox()[0]
+    assert entry["attempts"] == 1
+    assert runtime.snapshot()["last_check_ok"] is True
+
+
+def test_check_once_does_not_save_when_outbox_cannot_be_saved(monkeypatch):
+    items = [
+        {"id": "1", "name": "A", "url": "u", "price": "50", "unit": "шт"},
+        {"id": "2", "name": "B", "url": "u", "price": "60", "unit": "шт"},
+        {"id": "3", "name": "C", "url": "u", "price": "70", "unit": "шт"},
+    ]
+    saved = []
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    monkeypatch.setattr(config, "MIN_ITEMS", 3)
+    monkeypatch.setattr(bot, "fetch_green_prices", lambda: items)
+    monkeypatch.setattr(bot, "load_last", lambda: {})
+    monkeypatch.setattr(bot, "diff_items", lambda current, previous: (current, []))
+    monkeypatch.setattr(
+        bot, "format_update_messages", lambda new, drops: ["part"]
+    )
+    monkeypatch.setattr(bot, "save_last", lambda value: saved.append(value))
+    _patch_telegram_delivery(monkeypatch)
+
+    def fail_enqueue(texts):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(outbox, "enqueue_messages", fail_enqueue)
+
+    bot.check_once()
+
+    assert saved == []
+    status = runtime.snapshot()
+    assert status["last_check_ok"] is False
+    assert status["last_error"] == "Не удалось сохранить очередь уведомлений"
+
+
+def test_check_once_retries_queue_even_if_parsing_fails(monkeypatch, caplog):
+    saved = []
+    outbox.enqueue_messages(["pending"], ["42"], now=1000.0)
+    monkeypatch.setattr(config, "TG_TOKEN", "token")
+    monkeypatch.setattr(config, "TG_CHAT_ID", "42")
+    monkeypatch.setattr(config, "DRY_RUN", False)
+    sent = _patch_telegram_delivery(monkeypatch)
+    monkeypatch.setattr(bot, "save_last", lambda value: saved.append(value))
+
+    def broken_fetch():
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(bot, "fetch_green_prices", broken_fetch)
+
+    with caplog.at_level("ERROR"):
+        bot.check_once()
+
+    assert sent == [("pending", "42")]
+    assert outbox.status().pending == 0
+    assert saved == []
 
 
 def test_check_once_logs_parse_error_and_does_not_save(monkeypatch, caplog):
@@ -1825,7 +2359,6 @@ def test_check_once_debug_prints_parsed_data_without_sending(monkeypatch, capsys
          "price": "70", "unit": "шт"},
     ]
     saved = []
-    sent = []
 
     monkeypatch.setattr(config, "TG_TOKEN", "")
     monkeypatch.setattr(config, "TG_CHAT_ID", "")
@@ -1834,13 +2367,12 @@ def test_check_once_debug_prints_parsed_data_without_sending(monkeypatch, capsys
     monkeypatch.setattr(bot, "fetch_green_prices", lambda: items)
     monkeypatch.setattr(bot, "load_last", lambda: {})
     monkeypatch.setattr(bot, "diff_items", lambda current, previous: (current, []))
-    monkeypatch.setattr(bot, "send_telegram", lambda text: sent.append(text) or True)
     monkeypatch.setattr(bot, "save_last", lambda value: saved.append(value))
 
     bot.check_once()
 
     captured = capsys.readouterr()
-    assert sent == []
+    assert outbox.status().pending == 0
     assert saved == [items]
     assert "Отладка: данные парсинга" in captured.out
     assert "Всего товаров в модалке: 3" in captured.out

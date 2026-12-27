@@ -47,15 +47,21 @@ CDP Chrome через `scripts/export_state.py`. Если `TG_TOKEN`/`TG_CHAT_ID
 
 ### C. Telegram Agent
 
-- **Файлы:** `src/telegram.py`.
-- **Задача:** `format_updates(new, drops)` и `send_telegram(text)`.
+- **Файлы:** `src/telegram.py`, `src/outbox.py`.
+- **Задача:** форматирование, разбиение и доставка уведомлений; очередь
+  недоставленных частей.
 - **Критерии:**
   - `parse_mode="HTML"`, `disable_web_page_preview=True`;
   - ссылка **в имени товара**: `<a href="URL">NAME</a>`;
   - `html.escape` для имени и URL;
   - два блока: 🟢 новые, 🟡 снижение (со `<s>старая</s>` и `−X%`);
-  - одно сообщение на прогон.
-- **Запрещено:** использовать MarkdownV2.
+  - часть сообщения не превышает лимит Telegram 4096 с учётом тегов;
+    заголовки блоков повторяются;
+  - недоставленные временные ошибки сохраняются в `outbox.json` и
+    повторяются, успешные и постоянные ошибки удаляются; FIFO на chat_id
+    соблюдается.
+- **Запрещено:** использовать MarkdownV2; терять часть уведомления при
+  ошибке Telegram; дублировать очередь вне `outbox.py`.
 
 ### D. Ops Agent
 
@@ -75,7 +81,7 @@ CDP Chrome через `scripts/export_state.py`. Если `TG_TOKEN`/`TG_CHAT_ID
 - **Критерии:**
   - `pytest tests/` зелёный;
   - покрыты: `parse_price`, `diff_items` (4 кейса), `format_updates`
-    (экранирование);
+    (экранирование), разбиение сообщений и очередь;
   - fixture-тест на `modal_green_prices.html`.
 
 ### F. Menu Agent
@@ -95,19 +101,19 @@ CDP Chrome через `scripts/export_state.py`. Если `TG_TOKEN`/`TG_CHAT_ID
 1. **Не менять контракты** между модулями без обновления документации.
 2. **Селекторы** — только в `parser.py`; при изменении синхронно
    `docs/SELECTORS.md`.
-3. **Состояние** — только через `state.py`; не писать в `last_items.json`
-   напрямую.
+3. **Состояние** — снимок только через `state.py`, очередь только через
+   `outbox.py`; не писать в `last_items.json` и `outbox.json` напрямую.
 4. **Настройки меню** — только через `settings.py`; не менять `.env`
    из кода.
 5. **HTML в Telegram** — только `html.escape`; никаких f-строк с сырыми
    именами.
 6. **Пустой список** — не сохранять снимок (защита от шума).
-7. **Тесты** — при любом изменении `diff_items`/`parse_price`/`format_*`
-   добавить или обновить unit-тест.
+7. **Тесты** — при любом изменении `diff_items`/`parse_price`/`format_*`/
+   `split_message`/`outbox` добавить или обновить unit-тест.
 8. **Коммиты** — атомарные, Conventional Commits с зоной:
    `feat(parser): ...`, `fix(state): ...`, `test: ...`, `docs: ...`.
-   Зоны: `parser`, `state` (diff), `telegram`, `bot`, `config`, `scripts`,
-   `tests`, `docs`, `build`.
+   Зоны: `parser`, `state` (diff), `telegram`, `outbox`, `bot`, `config`,
+   `scripts`, `tests`, `docs`, `build`.
 
 ## Definition of Done (для любой задачи)
 

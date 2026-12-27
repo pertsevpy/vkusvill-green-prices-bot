@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 import time
+from dataclasses import dataclass
 
 import requests
 
@@ -17,6 +19,20 @@ MINUS = "−"
 
 TELEGRAM_MAX_ATTEMPTS = 3
 TELEGRAM_RETRY_DELAY_SEC = 2.0
+TELEGRAM_RETRY_AFTER_MAX_SEC = 60.0
+# Telegram считает длину после разбора HTML-сущностей. Считаем исходный HTML
+# в UTF-16, чтобы гарантированно не превысить лимит даже с учётом тегов.
+TELEGRAM_MESSAGE_LIMIT = 4096
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+@dataclass(frozen=True)
+class TelegramDeliveryResult:
+    """Результат отправки одного сообщения одному чату."""
+
+    ok: bool
+    retryable: bool = False
+    error: str = ""
 
 
 def html_escape(value: object) -> str:
@@ -106,6 +122,188 @@ def format_startup_message(address: str) -> str:
     if address:
         lines.append(f"📍 Адрес: {html_escape(address)}")
     return "\n".join(lines)
+
+
+def _utf16_len(text: str) -> int:
+    """Длина строки в единицах UTF-16 (так считает Telegram)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _message_fits(text: str, limit: int) -> bool:
+    return _utf16_len(text) <= limit
+
+
+def _strip_html_tags(line: str) -> str:
+    return html.unescape(_HTML_TAG_RE.sub("", line))
+
+
+def _fit_html_line(line: str, limit: int) -> str:
+    """Уложить одну строку в лимит, не ломая HTML.
+
+    Штатные строки товаров короче лимита и возвращаются без изменений.
+    Если карточка неожиданно огромная, используем безопасный текстовый
+    fallback с многоточием: это лучше, чем отклонённое Telegram сообщение.
+    """
+    if _utf16_len(line) <= limit:
+        return line
+    plain = re.sub(r"\s+", " ", _strip_html_tags(line)).strip()
+    escaped = html_escape(plain)
+    if _utf16_len(escaped) <= limit:
+        return escaped
+    if limit <= 1:
+        return ""
+    suffix = "…"
+    used = _utf16_len(suffix)
+    result: list[str] = []
+    for char in plain:
+        escaped_char = html_escape(char)
+        units = _utf16_len(escaped_char)
+        if used + units > limit:
+            break
+        result.append(escaped_char)
+        used += units
+    return "".join(result) + suffix
+
+
+def _split_long_line(line: str, limit: int) -> list[str]:
+    """Разбить слишком длинную строку на части, экранируя их как текст."""
+    plain = _strip_html_tags(line)
+    parts: list[str] = []
+    current: list[str] = []
+    used = 0
+    for char in plain:
+        escaped_char = html_escape(char)
+        units = _utf16_len(escaped_char)
+        if units > limit:
+            raise ValueError("Лимит сообщения слишком мал для одного символа")
+        if used + units > limit:
+            parts.append("".join(current))
+            current = []
+            used = 0
+        current.append(escaped_char)
+        used += units
+    if current:
+        parts.append("".join(current))
+    return parts
+
+
+def split_message(
+    text: str, limit: int = TELEGRAM_MESSAGE_LIMIT
+) -> list[str]:
+    """Разбить HTML-сообщение на части не длиннее лимита Telegram.
+
+    Разрез делается по строкам, поэтому теги и ссылки не разрываются.
+    Отдельная строка длиннее лимита переводится в безопасный текст и
+    режется по символам.
+    """
+    if not text:
+        return []
+    if limit <= 0:
+        raise ValueError("Лимит сообщения должен быть положительным")
+    if _message_fits(text, limit):
+        return [text]
+
+    messages: list[str] = []
+    current: list[str] = []
+    used = 0
+
+    def flush() -> None:
+        nonlocal current, used
+        if current:
+            messages.append("\n".join(current))
+        current = []
+        used = 0
+
+    for line in text.split("\n"):
+        line_units = _utf16_len(line)
+        if not current and line_units > limit:
+            messages.extend(_split_long_line(line, limit))
+            continue
+        candidate_units = line_units + (1 if current else 0)
+        if used + candidate_units <= limit:
+            current.append(line)
+            used += candidate_units
+            continue
+
+        flush()
+        if line_units <= limit:
+            current = [line]
+            used = line_units
+        else:
+            messages.extend(_split_long_line(line, limit))
+
+    flush()
+    return [message for message in messages if message]
+
+
+def format_update_messages(
+    new_items: list[dict],
+    price_drops: list[dict],
+    limit: int = TELEGRAM_MESSAGE_LIMIT,
+) -> list[str]:
+    """Собрать уведомления о новых товарах и снижениях в части Telegram.
+
+    Заголовки блоков повторяются в начале каждой части, чтобы фрагмент
+    оставался понятным. Каждая часть гарантированно помещается в лимит
+    Telegram с учётом тегов и экранирования.
+    """
+    if limit <= 0:
+        raise ValueError("Лимит сообщения должен быть положительным")
+    sections: list[tuple[str, str, list[str]]] = []
+    if new_items:
+        sections.append(
+            (
+                f"🟢 <b>Новые зелёные ценники</b> ({len(new_items)})",
+                "🟢 <b>Новые зелёные ценники</b> (продолжение)",
+                [_new_item_line(item) for item in new_items],
+            )
+        )
+    if price_drops:
+        sections.append(
+            (
+                f"🟡 <b>Цена снизилась</b> ({len(price_drops)})",
+                "🟡 <b>Цена снизилась</b> (продолжение)",
+                [_drop_item_line(item) for item in price_drops],
+            )
+        )
+
+    messages: list[str] = []
+    current = ""
+
+    for header, continuation, lines in sections:
+        started = False
+        for line in lines:
+            if not started:
+                candidate = (
+                    f"{current}\n\n{header}\n{line}"
+                    if current
+                    else f"{header}\n{line}"
+                )
+                if _message_fits(candidate, limit):
+                    current = candidate
+                    started = True
+                    continue
+                if current:
+                    messages.append(current)
+                    current = ""
+                prefix = header
+            else:
+                if current:
+                    candidate = f"{current}\n{line}"
+                    if _message_fits(candidate, limit):
+                        current = candidate
+                        continue
+                    messages.append(current)
+                    current = ""
+                prefix = continuation
+
+            budget = limit - _utf16_len(prefix) - 1
+            current = f"{prefix}\n{_fit_html_line(line, budget)}"
+            started = True
+
+    if current:
+        messages.append(current)
+    return messages
 
 
 def _telegram_api(
@@ -230,6 +428,41 @@ def set_telegram_commands(commands: list[dict[str, str]]) -> bool:
     return True
 
 
+def _response_description(response: requests.Response) -> str:
+    try:
+        data = response.json()
+    except (ValueError, TypeError, AttributeError):
+        data = None
+    if isinstance(data, dict):
+        description = data.get("description")
+        if description:
+            return str(description)
+    return str(getattr(response, "text", ""))[:200]
+
+
+def _is_retryable_status(status: int) -> bool:
+    """Временные ответы Telegram; остальные 4xx требуют исправления запроса."""
+    return status in (401, 408, 409, 429) or status >= 500
+
+
+def _retry_after_seconds(response: requests.Response) -> float | None:
+    if response.status_code != 429:
+        return None
+    try:
+        data = response.json()
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    parameters = data.get("parameters")
+    if not isinstance(parameters, dict):
+        return None
+    try:
+        return float(parameters.get("retry_after"))
+    except (TypeError, ValueError):
+        return None
+
+
 def _post_message(
     url: str, payload: dict, chat_id: str
 ) -> requests.Response | None:
@@ -264,6 +497,13 @@ def _post_message(
         if response.status_code == 429 or response.status_code >= 500:
             if attempt < TELEGRAM_MAX_ATTEMPTS:
                 delay = TELEGRAM_RETRY_DELAY_SEC * attempt
+                if response.status_code == 429:
+                    retry_after = _retry_after_seconds(response)
+                    if retry_after is not None:
+                        delay = min(
+                            max(retry_after, 1.0),
+                            TELEGRAM_RETRY_AFTER_MAX_SEC,
+                        )
                 logger.warning(
                     "Telegram временно недоступен (HTTP %s, chat_id=%s), "
                     "попытка %d/%d; повтор через %.0f с",
@@ -280,8 +520,64 @@ def _post_message(
     return None  # pragma: no cover
 
 
+def send_telegram_to_chat(text: str, chat_id: str) -> TelegramDeliveryResult:
+    """Отправить одну часть сообщения одному чату и вернуть диагноз ошибки."""
+    chat_id = str(chat_id)
+    if not text:
+        return TelegramDeliveryResult(False, False, "пустое сообщение")
+
+    if config.debug_mode():
+        logger.info(
+            "Отладка: сообщение в Telegram не отправлено (chat_id=%s):\n%s",
+            chat_id,
+            text,
+        )
+        return TelegramDeliveryResult(True)
+
+    token = config.TG_TOKEN
+    if not token:
+        return TelegramDeliveryResult(False, True, "TG_TOKEN не задан")
+    if not chat_id:
+        return TelegramDeliveryResult(False, False, "chat_id не задан")
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    response = _post_message(url, payload, chat_id)
+    if response is None:
+        return TelegramDeliveryResult(
+            False,
+            True,
+            f"Сетевая ошибка Telegram (chat_id={chat_id})",
+        )
+
+    if not response.ok:
+        description = _response_description(response)
+        logger.error(
+            "Telegram вернул HTTP %s: %s (chat_id=%s)",
+            response.status_code,
+            description,
+            chat_id,
+        )
+        error = f"HTTP {response.status_code}"
+        if description:
+            error += f": {description}"
+        return TelegramDeliveryResult(
+            False,
+            _is_retryable_status(response.status_code),
+            error[:300],
+        )
+
+    logger.info("Сообщение отправлено в Telegram (chat_id=%s)", chat_id)
+    return TelegramDeliveryResult(True)
+
+
 def send_telegram(text: str) -> bool:
-    """Отправить HTML-сообщение через Telegram Bot API. True — доставлено."""
+    """Отправить HTML-сообщение, при необходимости несколькими частями."""
     if not text:
         logger.warning("Пустое сообщение — отправка в Telegram пропущена")
         return False
@@ -298,36 +594,14 @@ def send_telegram(text: str) -> bool:
         )
         return False
 
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    parts = split_message(text)
+    if not parts:
+        logger.warning("Сообщение не удалось разбить на части — отправка пропущена")
+        return False
+
     results: list[bool] = []
     for chat_id in chat_ids:
-        payload = {
-            "chat_id": chat_id,
-            "text": text,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-        }
-        response = _post_message(url, payload, chat_id)
-        if response is None:
-            results.append(False)
-            continue
-
-        if not response.ok:
-            description = ""
-            try:
-                description = response.json().get("description", "")
-            except ValueError:
-                description = response.text[:200]
-            logger.error(
-                "Telegram вернул HTTP %s: %s (chat_id=%s)",
-                response.status_code,
-                description,
-                chat_id,
-            )
-            results.append(False)
-            continue
-
-        logger.info("Сообщение отправлено в Telegram (chat_id=%s)", chat_id)
-        results.append(True)
-
+        for part in parts:
+            result = send_telegram_to_chat(part, chat_id)
+            results.append(result.ok)
     return all(results)

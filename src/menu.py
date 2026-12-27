@@ -7,7 +7,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from src import config, parser, runtime, settings, telegram
+from src import config, outbox, parser, runtime, settings, telegram
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +164,17 @@ def _render_status() -> tuple[str, dict]:
     if settings.is_paused(data):
         pause_line = f"до {_fmt_epoch(settings.pause_until(data))}"
 
+    queue_status = outbox.status()
+    if queue_status.pending:
+        queue_line = f"⚠️ {queue_status.pending} (ждут повторной отправки)"
+        if queue_status.last_error:
+            queue_line += (
+                "; последняя ошибка: "
+                f"{telegram.html_escape(_truncate(queue_status.last_error, 150))}"
+            )
+    else:
+        queue_line = "пусто"
+
     text = (
         "📊 <b>Статус</b>\n\n"
         f"Последняя проверка: {last_line}{skip_line}\n"
@@ -176,6 +187,7 @@ def _render_status() -> tuple[str, dict]:
         f"🔔 Уведомления: {notifications_state} ({flags})\n"
         f"⏸ Пауза: {pause_line}\n"
         f"🌙 Тихие часы: {quiet_line}\n"
+        f"📨 Очередь уведомлений: {queue_line}\n"
         "🧭 Chrome: "
         f"{telegram.html_escape(config.CDP_URL) if config.CDP_URL else 'встроенный браузер'}"
     )
