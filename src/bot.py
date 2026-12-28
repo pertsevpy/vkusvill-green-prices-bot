@@ -184,19 +184,11 @@ def check_once() -> None:
         return
     if len(items) < config.MIN_ITEMS:
         logger.warning(
-            "Товаров %d < MIN_ITEMS=%d — снимок не обновлён",
+            "Товаров %d < MIN_ITEMS=%d — возможно, парсинг неполный; "
+            "снимок всё равно обновляется",
             len(items),
             config.MIN_ITEMS,
         )
-        runtime.update(
-            last_check_at=time.time(),
-            last_check_ok=False,
-            last_error=f"Товаров {len(items)} < MIN_ITEMS={config.MIN_ITEMS}",
-            items_count=len(items),
-            new_count=0,
-            drop_count=0,
-        )
-        return
 
     previous = load_last()
     new_items, price_drops = diff_items(items, previous)

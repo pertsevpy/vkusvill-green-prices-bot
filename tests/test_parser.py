@@ -1818,6 +1818,40 @@ def test_fetch_green_prices_cdp_skips_state_file(monkeypatch, tmp_path):
     assert saved == []
 
 
+def test_fetch_green_prices_raises_if_slider_has_no_items(monkeypatch):
+    @contextmanager
+    def fake_browser_context(**kwargs):
+        yield None, object()
+
+    monkeypatch.setattr(config, "CDP_URL", "http://127.0.0.1:9222")
+    monkeypatch.setattr(parser, "browser_context", fake_browser_context)
+    monkeypatch.setattr(parser, "_goto", lambda page, url: None)
+    monkeypatch.setattr(parser, "close_popups", lambda page: None)
+    monkeypatch.setattr(parser, "ensure_address", lambda page: None)
+    monkeypatch.setattr(parser, "cart_is_empty", lambda page: False)
+    monkeypatch.setattr(parser, "open_green_modal", lambda page: "slider")
+    monkeypatch.setattr(parser, "parse_green_slider", lambda page: [])
+
+    with pytest.raises(RuntimeError, match="товары не распарсены"):
+        parser.fetch_green_prices()
+
+
+def test_fetch_green_prices_explicit_empty_returns_empty(monkeypatch):
+    @contextmanager
+    def fake_browser_context(**kwargs):
+        yield None, object()
+
+    monkeypatch.setattr(config, "CDP_URL", "http://127.0.0.1:9222")
+    monkeypatch.setattr(parser, "browser_context", fake_browser_context)
+    monkeypatch.setattr(parser, "_goto", lambda page, url: None)
+    monkeypatch.setattr(parser, "close_popups", lambda page: None)
+    monkeypatch.setattr(parser, "ensure_address", lambda page: None)
+    monkeypatch.setattr(parser, "cart_is_empty", lambda page: False)
+    monkeypatch.setattr(parser, "open_green_modal", lambda page: "empty")
+
+    assert parser.fetch_green_prices() == []
+
+
 def test_fetch_green_prices_requires_state_without_cdp(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "CDP_URL", "")
     monkeypatch.setattr(config, "STATE_FILE", tmp_path / "missing.json")
@@ -2078,15 +2112,19 @@ def test_check_once_skips_empty_result(monkeypatch):
     assert outbox.status().pending == 0
 
 
-def test_check_once_skips_too_few_items(monkeypatch):
+def test_check_once_accepts_too_few_items(monkeypatch, caplog):
     saved = []
+    items = [{"id": "1"}]
     monkeypatch.setattr(config, "MIN_ITEMS", 3)
-    monkeypatch.setattr(bot, "fetch_green_prices", lambda: [{"id": "1"}])
+    monkeypatch.setattr(bot, "fetch_green_prices", lambda: items)
+    monkeypatch.setattr(bot, "load_last", lambda: {})
     monkeypatch.setattr(bot, "save_last", lambda items: saved.append(items))
 
-    bot.check_once()
+    with caplog.at_level("WARNING"):
+        bot.check_once()
 
-    assert saved == []
+    assert saved == [items]
+    assert "MIN_ITEMS" in caplog.text
     assert outbox.status().pending == 0
 
 

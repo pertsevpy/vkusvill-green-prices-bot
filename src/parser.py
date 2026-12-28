@@ -1195,5 +1195,12 @@ def fetch_green_prices() -> list[dict]:
         if status == "empty":
             return []
         if status == "slider":
-            return parse_green_slider(page)
-        return parse_green_prices(page)
+            items = parse_green_slider(page)
+        else:
+            items = parse_green_prices(page)
+        if not items:
+            raise RuntimeError(
+                "Секция «Зелёные ценники» найдена, но товары не распарсены — "
+                "проверьте селекторы"
+            )
+        return items

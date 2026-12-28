@@ -72,7 +72,7 @@ ADDRESS_INTERCOM = _env_str("ADDRESS_INTERCOM")
 
 INTERVAL_SEC = _env_int("INTERVAL_SEC", 3600)
 HEADLESS = _env_bool("HEADLESS", True)
-MIN_ITEMS = _env_int("MIN_ITEMS", 3)
+MIN_ITEMS = _env_int("MIN_ITEMS", 1)
 MIN_DROP_PCT = _env_float("MIN_DROP_PCT", 0.0)
 
 STATE_FILE = _env_path("STATE_FILE", BASE_DIR / "state.json")
