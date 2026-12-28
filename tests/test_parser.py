@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
+from scripts import init_state
 from src import (
     bot,
     config,
@@ -2080,6 +2081,17 @@ def test_browser_context_stealth_keeps_full_chromium_and_args(monkeypatch):
     browser.close.assert_called_once()
 
 
+def test_browser_context_ignores_browser_close_error(monkeypatch):
+    monkeypatch.setattr(config, "STEALTH", False)
+    playwright, browser, context, page = _fake_playwright(monkeypatch)
+    browser.close.side_effect = parser.PlaywrightError("Target closed")
+
+    with parser.browser_context(headless=True, cdp_url=""):
+        pass
+
+    browser.close.assert_called_once()
+
+
 # ---------------------------------------------------------------------------
 # bot.check_once
 # ---------------------------------------------------------------------------
@@ -2480,3 +2492,64 @@ def test_parse_args_headless_flags():
     assert bot.parse_args([]).headless is None
     assert bot.parse_args(["--headless"]).headless is True
     assert bot.parse_args(["--no-headless"]).headless is False
+
+
+def test_init_state_handles_http_403(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(config, "STATE_FILE", tmp_path / "state.json")
+
+    @contextmanager
+    def fake_browser_context(**kwargs):
+        yield object(), SimpleNamespace(goto=lambda *args, **kwargs: None)
+
+    def raise_403(page, response, url):
+        raise parser.SiteHttpError(403, url, "QRATOR")
+
+    monkeypatch.setattr(init_state, "browser_context", fake_browser_context)
+    monkeypatch.setattr(init_state, "close_popups", lambda page: None)
+    monkeypatch.setattr(init_state, "_wait_for_page_content", lambda page: None)
+    monkeypatch.setattr(init_state, "_raise_for_http_error", raise_403)
+
+    rc = init_state.main()
+    captured = capsys.readouterr()
+
+    assert rc == 1
+    assert "HTTP 403" in captured.err
+    assert "scripts/export_state.py" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_init_state_handles_browser_closed(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(config, "STATE_FILE", tmp_path / "state.json")
+
+    class ClosedLocator:
+        @property
+        def first(self):
+            return self
+
+        def wait_for(self, *args, **kwargs):
+            raise parser.PlaywrightError(
+                "Target page, context or browser has been closed"
+            )
+
+    class FakePage:
+        def goto(self, *args, **kwargs):
+            return None
+
+        def locator(self, selector):
+            return ClosedLocator()
+
+    @contextmanager
+    def fake_browser_context(**kwargs):
+        yield object(), FakePage()
+
+    monkeypatch.setattr(init_state, "browser_context", fake_browser_context)
+    monkeypatch.setattr(init_state, "close_popups", lambda page: None)
+    monkeypatch.setattr(init_state, "_wait_for_page_content", lambda page: None)
+    monkeypatch.setattr(init_state, "_raise_for_http_error", lambda page, response, url: None)
+
+    rc = init_state.main()
+    captured = capsys.readouterr()
+
+    assert rc == 1
+    assert "Браузер закрыт — сессия не сохранена." in captured.err
+    assert "Traceback" not in captured.err

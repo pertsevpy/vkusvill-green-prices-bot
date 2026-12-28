@@ -12,7 +12,10 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import (
+    Error as PlaywrightError,
+    TimeoutError as PlaywrightTimeoutError,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -24,6 +27,9 @@ from src.parser import (  # noqa: E402
     BASE_URL,
     DEFAULT_TIMEOUT_MS,
     AddressNotSelectedError,
+    SiteHttpError,
+    _raise_for_http_error,
+    _wait_for_page_content,
     browser_context,
     close_popups,
     ensure_address,
@@ -36,37 +42,56 @@ def main() -> int:
 
     # init_state создаёт state.json для локального Playwright-браузера,
     # поэтому игнорируем CDP_URL, даже если он задан в .env.
-    with browser_context(headless=False, cdp_url="") as (context, page):
-        page.goto(BASE_URL, wait_until="domcontentloaded")
-        close_popups(page)
-        if "HTTP 403" in page.title():
-            print(
-                "Сайт вернул 403 (QRATOR). Свежий Playwright-браузер "
-                "заблокирован; используйте scripts/export_state.py с "
-                "работающим CDP Chrome.",
-                file=sys.stderr,
-            )
-            return 1
-        try:
-            page.locator(ADDRESS_BUTTON).first.wait_for(
-                state="visible", timeout=DEFAULT_TIMEOUT_MS
-            )
-        except PlaywrightTimeoutError:
-            print(
-                "Сайт не открылся: кнопка выбора адреса не найдена "
-                "(возможно, QRATOR/403). Для Playwright-режима можно "
-                "экспортировать сессию из CDP Chrome: scripts/export_state.py.",
-                file=sys.stderr,
-            )
-            return 1
-        try:
-            ensure_address(page)
-        except AddressNotSelectedError as exc:
-            print(f"Ошибка: {exc}", file=sys.stderr)
-            return 1
+    try:
+        with browser_context(headless=False, cdp_url="") as (context, page):
+            response = page.goto(BASE_URL, wait_until="domcontentloaded")
+            close_popups(page)
+            _wait_for_page_content(page)
+            _raise_for_http_error(page, response, BASE_URL)
+            try:
+                page.locator(ADDRESS_BUTTON).first.wait_for(
+                    state="visible", timeout=DEFAULT_TIMEOUT_MS
+                )
+            except PlaywrightTimeoutError:
+                print(
+                    "Сайт не открылся: кнопка выбора адреса не найдена "
+                    "(возможно, QRATOR/403). Для Playwright-режима можно "
+                    "экспортировать сессию из CDP Chrome: scripts/export_state.py.",
+                    file=sys.stderr,
+                )
+                return 1
+            try:
+                ensure_address(page)
+            except AddressNotSelectedError as exc:
+                print(f"Ошибка: {exc}", file=sys.stderr)
+                return 1
 
-        context.storage_state(path=str(state_path))
-        state_path.chmod(0o600)
+            tmp_path = state_path.with_name(state_path.name + ".tmp")
+            try:
+                context.storage_state(path=str(tmp_path))
+                tmp_path.chmod(0o600)
+                tmp_path.replace(state_path)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
+    except SiteHttpError as exc:
+        print(f"Ошибка: {exc}", file=sys.stderr)
+        if exc.status in (401, 403):
+            print(
+                "Свежий Playwright-браузер заблокирован QRATOR. "
+                "Используйте scripts/export_state.py с работающим CDP Chrome.",
+                file=sys.stderr,
+            )
+        return 1
+    except PlaywrightError as exc:
+        if (
+            "closed" in str(exc).lower()
+            or type(exc).__name__ == "TargetClosedError"
+        ):
+            print("Браузер закрыт — сессия не сохранена.", file=sys.stderr)
+        else:
+            print(f"Ошибка Playwright: {exc}", file=sys.stderr)
+        return 1
 
     print(f"Сессия сохранена: {state_path}")
     return 0

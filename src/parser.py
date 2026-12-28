@@ -265,7 +265,10 @@ def browser_context(
             page.set_default_timeout(DEFAULT_TIMEOUT_MS)
             yield context, page
         finally:
-            browser.close()
+            try:
+                browser.close()
+            except PlaywrightError:
+                logger.debug("Не удалось закрыть браузер", exc_info=True)
 
 
 def _save_storage_state(
