@@ -15,6 +15,7 @@ from urllib.parse import urljoin
 
 from playwright.sync_api import (
     BrowserContext,
+    Error as PlaywrightError,
     Locator,
     Page,
     Response,
@@ -413,22 +414,51 @@ def _js_click(locator: Locator) -> bool:
         return False
 
 
+def _is_navigation_error(exc: Exception) -> bool:
+    """Похожа ли ошибка Playwright на разрушение контекста при навигации."""
+    message = str(exc).lower()
+    return (
+        "execution context was destroyed" in message
+        or "cannot find context" in message
+        or "frame was detached" in message
+    )
+
+
+def _wait_after_possible_navigation(page: Page) -> None:
+    """Дождаться DOM, если действие запустило навигацию."""
+    try:
+        page.wait_for_load_state(
+            "domcontentloaded", timeout=DEFAULT_TIMEOUT_MS
+        )
+    except PlaywrightTimeoutError:
+        pass
+
+
 def _wait_visible_js(page: Page, selector: str, timeout_ms: int) -> bool:
     """Ждать появления видимого элемента через DOM, без wait_for Playwright."""
     deadline = time.monotonic() + timeout_ms / 1000
     while time.monotonic() < deadline:
-        if page.evaluate(
-            """(selector) => {
-                const element = document.querySelector(selector);
-                return !!element && !!(
-                    element.offsetWidth ||
-                    element.offsetHeight ||
-                    element.getClientRects().length
-                );
-            }""",
-            selector,
-        ):
-            return True
+        try:
+            if page.evaluate(
+                """(selector) => {
+                    const element = document.querySelector(selector);
+                    return !!element && !!(
+                        element.offsetWidth ||
+                        element.offsetHeight ||
+                        element.getClientRects().length
+                    );
+                }""",
+                selector,
+            ):
+                return True
+        except PlaywrightError as exc:
+            if not _is_navigation_error(exc):
+                raise
+            logger.debug(
+                "Навигация во время ожидания %s — жду загрузку", selector
+            )
+            _wait_after_possible_navigation(page)
+            continue
         page.wait_for_timeout(200)
     return False
 
@@ -581,14 +611,21 @@ def _addresses_match(first: str, second: str) -> bool:
 
 def _open_address_modal(page: Page) -> None:
     """Открыть окно «Мои адреса» (без перехода к добавлению нового)."""
-    if page.evaluate(
-        """(selector) => {
-            const element = document.querySelector(selector);
-            return !!element && !!(element.offsetWidth || element.offsetHeight);
-        }""",
-        ADDRESS_MODAL,
-    ):
-        return
+    for attempt in range(2):
+        try:
+            if page.evaluate(
+                """(selector) => {
+                    const element = document.querySelector(selector);
+                    return !!element && !!(element.offsetWidth || element.offsetHeight);
+                }""",
+                ADDRESS_MODAL,
+            ):
+                return
+            break
+        except PlaywrightError as exc:
+            if not _is_navigation_error(exc) or attempt == 1:
+                raise
+            _wait_after_possible_navigation(page)
 
     button = page.locator(ADDRESS_BUTTON).first
     if button.count() == 0:
@@ -596,6 +633,7 @@ def _open_address_modal(page: Page) -> None:
     if not _js_click(button):
         raise AddressNotSelectedError("Не удалось нажать кнопку выбора адреса")
 
+    _wait_after_possible_navigation(page)
     if not _wait_visible_js(page, ADDRESS_MODAL, DEFAULT_TIMEOUT_MS):
         raise AddressNotSelectedError("Не удалось открыть окно выбора адреса")
 
@@ -615,6 +653,7 @@ def _open_address_form(page: Page) -> None:
         raise AddressNotSelectedError("Не найдена кнопка «Добавить новый адрес»")
 
     _js_click(add_button)
+    _wait_after_possible_navigation(page)
     if not _wait_visible_js(page, ADDRESS_INPUT, DEFAULT_TIMEOUT_MS):
         raise AddressNotSelectedError(
             "Не удалось открыть форму добавления адреса"
@@ -640,6 +679,7 @@ def _fill_address_and_pick_first_suggest(page: Page, address: str) -> None:
         raise AddressNotSelectedError(
             "Не удалось выбрать первое совпадение для адреса из ADDRESS"
         )
+    _wait_after_possible_navigation(page)
 
 
 def _click_save_address_button(page: Page) -> None:
@@ -654,6 +694,7 @@ def _click_save_address_button(page: Page) -> None:
                 continue
             if text in ("Сохранить", "Выбрать"):
                 if _js_click(button):
+                    _wait_after_possible_navigation(page)
                     return
         page.wait_for_timeout(500)
     raise AddressNotSelectedError(
@@ -732,6 +773,7 @@ def _choose_delivery_slot(page: Page) -> None:
         logger.warning("Не найден слот «Ближайшие 2 часа» — пропускаем выбор слота")
         return
     slot.evaluate("element => (element.closest('label') || element).click()")
+    _wait_after_possible_navigation(page)
     page.wait_for_timeout(300)
 
 
@@ -767,26 +809,33 @@ def _select_saved_address(
 
     deadline = time.monotonic() + DEFAULT_TIMEOUT_MS / 1000
     while time.monotonic() < deadline:
-        clicked = page.evaluate(
-            """() => {
-                const buttons = [
-                    ...document.querySelectorAll(
-                        '#js-my-addresses .VV23_RWayModal__Footer button'
-                    )
-                ];
-                const button = buttons.find(
-                    (item) =>
-                        !item.closest('.VV23_RWayModal_Addresses__Form') &&
-                        (item.innerText || '').trim() === 'Выбрать' &&
-                        !item.classList.contains('_disabled') &&
-                        (item.offsetWidth || item.offsetHeight)
-                );
-                if (!button) return false;
-                button.click();
-                return true;
-            }"""
-        )
+        try:
+            clicked = page.evaluate(
+                """() => {
+                    const buttons = [
+                        ...document.querySelectorAll(
+                            '#js-my-addresses .VV23_RWayModal__Footer button'
+                        )
+                    ];
+                    const button = buttons.find(
+                        (item) =>
+                            !item.closest('.VV23_RWayModal_Addresses__Form') &&
+                            (item.innerText || '').trim() === 'Выбрать' &&
+                            !item.classList.contains('_disabled') &&
+                            (item.offsetWidth || item.offsetHeight)
+                    );
+                    if (!button) return false;
+                    button.click();
+                    return true;
+                }"""
+            )
+        except PlaywrightError as exc:
+            if not _is_navigation_error(exc):
+                raise
+            _wait_after_possible_navigation(page)
+            continue
         if clicked:
+            _wait_after_possible_navigation(page)
             break
         page.wait_for_timeout(200)
     else:
@@ -800,11 +849,17 @@ def _select_saved_address(
 
 def _wait_address_applied(page: Page, address: str) -> None:
     """Дождаться, пока адрес в шапке станет равен адресу из ADDRESS."""
-    if page.locator(".js-header-address-text").count() == 0:
-        return
     deadline = time.monotonic() + DEFAULT_TIMEOUT_MS / 1000
     while time.monotonic() < deadline:
-        if _addresses_match(_current_address_text(page), address):
+        try:
+            current = _current_address_text(page)
+            selected = address_is_selected(page)
+        except PlaywrightError as exc:
+            if not _is_navigation_error(exc):
+                raise
+            _wait_after_possible_navigation(page)
+            continue
+        if selected and _addresses_match(current, address):
             return
         page.wait_for_timeout(300)
     raise AddressNotSelectedError(
@@ -817,7 +872,15 @@ def select_address(page: Page, address: str | None = None) -> None:
     if address is None:
         address = config.ADDRESS
 
-    if address_is_selected(page):
+    selected = address_is_selected(page)
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "select_address: url=%s title=%r selected=%s",
+            page.url,
+            page.title(),
+            selected,
+        )
+    if selected:
         current = _current_address_text(page)
         if _addresses_match(current, address) or not _is_specific_address(address):
             return
@@ -885,7 +948,6 @@ def add_first_piece_product(page: Page) -> bool:
 
     logger.info("Корзина пуста — добавляем первый штучный товар")
     close_popups(page)
-    ensure_address(page)
 
     cards = page.locator(
         '.ProductCard[data-id]:has(button.js-delivery__basket--add[data-step="1"])'

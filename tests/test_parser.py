@@ -1379,6 +1379,48 @@ def test_address_is_selected(page):
     assert parser.address_is_selected(page) is True
 
 
+def test_wait_visible_js_retries_after_navigation():
+    class FakePage:
+        def __init__(self):
+            self.calls = 0
+            self.load_waited = False
+
+        def evaluate(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise parser.PlaywrightError(
+                    "Execution context was destroyed, most likely because of a navigation"
+                )
+            return True
+
+        def wait_for_load_state(self, *args, **kwargs):
+            self.load_waited = True
+
+        def wait_for_timeout(self, ms):
+            pass
+
+    fake_page = FakePage()
+
+    assert parser._wait_visible_js(fake_page, "#js-my-addresses", 1000) is True
+    assert fake_page.calls == 2
+    assert fake_page.load_waited is True
+
+
+def test_wait_address_applied_requires_selected_class(page, monkeypatch):
+    page.set_content(
+        """
+        <button class="HeaderATDToggler__Link _no_delivery">Адрес</button>
+        <span class="js-header-address-text">
+          Тестоград, улица Примерная, 1
+        </span>
+        """
+    )
+    monkeypatch.setattr(parser, "DEFAULT_TIMEOUT_MS", 300)
+
+    with pytest.raises(parser.AddressNotSelectedError):
+        parser._wait_address_applied(page, "Тестоград, улица Примерная, 1")
+
+
 def test_select_address_uses_env_and_first_suggest(page, monkeypatch):
     page.set_content(
         """
@@ -1386,6 +1428,7 @@ def test_select_address_uses_env_and_first_suggest(page, monkeypatch):
           <button id="addr" class="HeaderATDToggler__Link _no_delivery">
             Выберите способ
           </button>
+          <span class="js-header-address-text"></span>
           <div id="js-my-addresses" style="display: none">
             <textarea id="js-my-addresses-address"></textarea>
             <ul id="sugg-list" style="display: none">
@@ -1403,9 +1446,11 @@ def test_select_address_uses_env_and_first_suggest(page, monkeypatch):
               .querySelector("#js-my-addresses-address")
               .addEventListener("input", () => {
                 document.querySelector("#sugg-list").style.display = "block";
-              });
+            });
             document.querySelector("#choose").addEventListener("click", () => {
               document.querySelector("#addr").className = "HeaderATDToggler__Link";
+              document.querySelector(".js-header-address-text").textContent =
+                "Тестоград, улица Примерная, 1";
               document.querySelector("#slot").style.display = "block";
             });
           </script>
@@ -1609,6 +1654,20 @@ def test_fill_address_details_fills_flat_fields_when_set(page, monkeypatch):
         "5",
         "777",
     ]
+
+
+def test_add_first_piece_product_does_not_recheck_address(page, monkeypatch):
+    monkeypatch.setattr(parser, "DEFAULT_TIMEOUT_MS", 100)
+    monkeypatch.setattr(parser, "cart_is_empty", lambda target_page: True)
+    monkeypatch.setattr(parser, "close_popups", lambda target_page: None)
+
+    def fail(target_page):
+        raise AssertionError("ensure_address не должен вызываться повторно")
+
+    monkeypatch.setattr(parser, "ensure_address", fail)
+
+    with pytest.raises(RuntimeError, match="карточки товаров"):
+        parser.add_first_piece_product(page)
 
 
 def test_open_green_modal_checks_title_and_clicks_show_all(page, monkeypatch):
